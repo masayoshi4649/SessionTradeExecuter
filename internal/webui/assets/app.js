@@ -35,6 +35,7 @@ const globalSchema = [
     ["status_seconds", "状態記録の間隔", "number", "秒", "", 0.001, "any"],
     ["shutdown_seconds", "終了処理の待ち時間", "number", "秒", "", 0.001, "any"],
     ["data_directory", "データの保存先", "text", "", ""],
+    ["rc20_history_directory", "RC20の過去データ", "text", "", "空欄で同梱履歴と蓄積分を使用"],
     ["log_directory", "ログの保存先", "text", "", ""]
   ] },
   { key: "web", title: "管理画面", description: "変更したホスト・ポートは次回起動時に反映されます。現在の画面は今のアドレスで利用できます。", fields: [
@@ -504,7 +505,7 @@ function buildGlobal() {
       input.id = id;
       input.name = group.key + "." + key;
       input.type = type;
-      input.required = true;
+      input.required = key !== "rc20_history_directory";
       if (min !== undefined) input.min = String(min);
       if (step !== undefined) input.step = String(step);
       if (max !== undefined) input.max = String(max);
@@ -605,12 +606,13 @@ async function saveGlobal(event) {
  * @param {HTMLSelectElement} select - 候補を表示する選択欄。
  * @param {string} phase - 日中ならday、夜間ならnight。
  * @param {string} current - 保存済みの手法名。
- * @param {string} reference - 商品が参照する市場の接頭辞。
+ * @param {string} product - 発注商品名。
  * @returns {void} 返り値はありません。
  */
-function populateRules(select, phase, current, reference) {
+function populateRules(select, phase, current, product) {
   select.replaceChildren();
-  const choices = rules.filter(rule => rule.reference === reference && (rule[phase] === true || rule.supported === false));
+  const reference = product.startsWith("NK225") ? "NK225" : "TOPIX";
+  const choices = rules.filter(rule => rule.reference === reference && (!rule.product || rule.product === product) && (rule[phase] === true || rule.supported === false));
   for (const rule of choices) {
     const option = element("option", "", rule.name + (rule.supported === false ? "（未対応）" : ""));
     option.value = rule.name;
@@ -717,9 +719,8 @@ function appendWindowRow(window) {
   const method = element("select"); method.setAttribute("aria-label", "この時間帯の手法");
   const methodHint = element("small", "field-hint");
   const updateMethodHint = () => { methodHint.textContent = rules.find(rule => rule.name === method.value)?.window_hint || ""; };
-  const reference = productEditor.product.startsWith("NK225") ? "NK225" : "TOPIX";
   const populate = (current) => {
-    populateRules(method, session.value.toLowerCase(), current, reference);
+    populateRules(method, session.value.toLowerCase(), current, productEditor.product);
     const oldEmpty = [...method.options].find(option => option.value === ""); if (oldEmpty) oldEmpty.remove();
     const pause = element("option", "", "静観（新規取引なし）"); pause.value = ""; method.prepend(pause); method.value = current;
     updateMethodHint();

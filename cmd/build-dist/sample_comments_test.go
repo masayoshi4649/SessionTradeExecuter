@@ -63,7 +63,11 @@ func TestCommentRefreshPreservesUserValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	custom := strings.Replace(string(data), `mode = "off"`, `mode = "live"`, 1)
-	custom = strings.Replace(custom, "max_per_side = 10", "max_per_side = 6", 1)
+	at := strings.Index(custom, `product = "NK225mini"`)
+	if at < 0 {
+		t.Fatal("日経225miniの設定がありません")
+	}
+	custom = custom[:at] + strings.Replace(custom[at:], "max_per_side = 1", "max_per_side = 6", 1)
 	write(t, path, custom)
 	updated := strings.Replace(string(data), "# Web画面のポート番号", "# 更新したWeb画面のポート番号", 1)
 	write(t, filepath.Join(root, "web-conf", "settings.toml.sample"), updated)

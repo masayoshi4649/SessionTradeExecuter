@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/e01"
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/rcsignal"
 )
 
 // Candle は確定足の共通型です。
@@ -31,6 +32,9 @@ type rawRow struct {
 
 // Features は確定足系と厳密な原行窓を別々に保持します。
 type Features struct {
+	RCOnly            bool             `json:"-"`
+	RCEntry           *rcsignal.Engine `json:"-"`
+	RCContract        string           `json:"-"`
 	SelectedDay       SelectedDay164Features
 	SelectedNight     selectedNightBookFeatures
 	SelectedRepricing selectedNightRepricing
@@ -76,6 +80,30 @@ func (f *Features) OnBoard(b Board) (Observation, error) {
 	if len(rows) > 0 && b.Time < rows[len(rows)-1].Time {
 		return Observation{}, errors.New("原板の価格時計が逆行しました")
 	}
+	var decision RC20Decision
+	if f.RCEntry != nil && b.Reference == "NK225" {
+		decision, _ = f.RCEntry.OnBoard(rcsignal.Quote{Time: b.Time, Received: b.Received, Last: b.Last, Bid: b.Bid, Ask: b.Ask})
+		if err := f.RCEntry.Err(); err != nil {
+			return Observation{}, err
+		}
+	}
+	// ----------------------------------------
+	if f.RCOnly {
+		if f.RCEntry == nil {
+			return Observation{}, errors.New("RC20の入口指標が未準備です")
+		}
+		o := Observation{Reference: b.Reference, Index: f.Counts[b.Reference], Time: b.Time, Received: b.Received, Last: b.Last, RC20: decision,
+			Bid: b.Bid, Ask: b.Ask, QuoteOK: finite(b.Bid) && finite(b.Ask) && b.Bid > 0 && b.Ask > b.Bid}
+		if !finite(o.Bid) {
+			o.Bid = 0
+		}
+		if !finite(o.Ask) {
+			o.Ask = 0
+		}
+		f.Counts[b.Reference]++
+		f.Rows[b.Reference] = append(rows[:0], rawRow{Time: b.Time})
+		return o, nil
+	}
 	base, err := f.E01.OnBook(b.Reference, e01.Book{QuoteTime: b.Time, Price: b.Last, Bid: b.Bid, Ask: b.Ask, BidQty: b.BidQuantity, AskQty: b.AskQuantity}, b.Received)
 	if err != nil {
 		return Observation{}, err
@@ -100,6 +128,7 @@ func (f *Features) OnBoard(b Board) (Observation, error) {
 	f.Rows[b.Reference] = append(rows, r)
 	o := Observation{Reference: b.Reference, Time: b.Time, Received: b.Received, Index: f.Counts[b.Reference], Last: r.Last, Bid: b.Bid, Ask: b.Ask, ATR: base.ATR, QuoteOK: good, E01: base, GateDirection: f.E01.RearmDirection(b.Reference, b.Received)}
 	f.Counts[b.Reference]++
+	o.RC20 = decision
 	// ----------------------------------------
 	// 旧手法は25分、00143は40分帯・公開待機・欠測猶予を含む45分を保存します。
 	retention := 1500.0
@@ -306,7 +335,12 @@ func (f *Features) history(reference string, at float64, mid bool) History {
 // Dump は特徴の観測接頭と公開時計を保存します。
 //
 // 引数: なし。返り値: []byte は JSON、error は保存失敗です。
-func (f *Features) Dump() ([]byte, error) { return json.Marshal(f) }
+func (f *Features) Dump() ([]byte, error) {
+	if f.RCEntry != nil {
+		return nil, errors.New("RC20の指標は同限月の確定足と当場原板から再構築してください")
+	}
+	return json.Marshal(f)
+}
 
 // RestoreFeatures はモデルキャッシュを再計算できる特徴状態を復元します。
 //

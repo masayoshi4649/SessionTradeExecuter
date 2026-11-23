@@ -41,6 +41,7 @@ type legState struct {
 
 // Portfolio は主担当・追加担当の実建玉と注文予約を独立管理します。
 type Portfolio struct {
+	RC20                        *RC20Portfolio     `json:",omitempty"`
 	Selected                    *SelectedPortfolio `json:",omitempty"`
 	S01                         *S01Portfolio      `json:",omitempty"`
 	s01Fresh                    bool
@@ -76,6 +77,13 @@ func New(cfg Config, session Session) (*Portfolio, error) {
 	p := &Portfolio{Version: 1, Config: cfg, Session: session, Orders: map[string]*orderState{}, Executions: map[string]Fill{}, LastIndex: -1, PaperInputOrigin: -1, PaperRows: map[int64]int64{}}
 	p.Core = legState{Position: Position{Owner: "core"}, CloseTarget: -1, PaperCampaign: -1}
 	p.Extra = legState{Position: Position{Owner: "extra"}, CloseTarget: -1, PaperCampaign: -1}
+	if cfg.Parameters.Method == "RC20" {
+		if cfg.Reference != "NK225" || cfg.Product != "NK225mini" || session.Kind != "Day" || cfg.Cap != 1 {
+			return nil, errors.New("RC20は日経225miniの日中・1枚専用です")
+		}
+		p.RC20 = &RC20Portfolio{}
+		return p, p.bindRules()
+	}
 	if selectedMethod(cfg.Parameters.Method) {
 		if err := p.bindRules(); err != nil {
 			return nil, err
@@ -264,6 +272,9 @@ func (p *Portfolio) observe(o Observation, allowEntry, emitOrders, fresh bool) (
 	p.LastTime = o.Time
 	p.LastIndex = o.Index
 	p.s01Fresh = fresh && emitOrders
+	if p.RC20 != nil {
+		return p.observeRC20(o, allowEntry, emitOrders, fresh)
+	}
 	if p.Selected != nil {
 		return p.observeSelected(o, allowEntry, emitOrders, fresh)
 	}
@@ -328,6 +339,9 @@ func (p *Portfolio) OnFill(f Fill) (err error) {
 		return errors.New("約定枚数が注文枚数を超えました")
 	}
 	s := order.Signal
+	if p.RC20 != nil {
+		return p.fillRC20(f, order)
+	}
 	if p.Selected != nil {
 		return p.fillSelected(f, order)
 	}
@@ -388,6 +402,9 @@ func (p *Portfolio) OnOrderDone(signalID string) error {
 		return errors.New("終了した注文 ID が不明です")
 	}
 	o.Done = true
+	if p.RC20 != nil {
+		return p.doneRC20(o)
+	}
 	if p.Selected != nil {
 		return p.doneSelected(o)
 	}
@@ -444,6 +461,9 @@ func (p *Portfolio) Advance(o Observation) error {
 // 引数: at(float64) は現在時計、reason(string) は運用上の理由。
 // 返り値: []Signal は返済依頼です。既に注文中なら終了通知後に再判断します。
 func (p *Portfolio) Flatten(at float64, reason string) []Signal {
+	if p.RC20 != nil {
+		return p.flattenRC20("", at, reason)
+	}
 	if p.Selected != nil {
 		return p.flattenSelected("", at, reason)
 	}
@@ -471,6 +491,9 @@ func (p *Portfolio) Flatten(at float64, reason string) []Signal {
 // 引数: owner(string) は core/extra、at(float64)、reason(string)。
 // 返り値: []Signal は現在発注できる返済依頼です。
 func (p *Portfolio) FlattenOwner(owner string, at float64, reason string) []Signal {
+	if p.RC20 != nil {
+		return p.flattenRC20(owner, at, reason)
+	}
 	if p.Selected != nil {
 		return p.flattenSelected(owner, at, reason)
 	}
@@ -537,6 +560,19 @@ func Restore(data []byte) (*Portfolio, error) {
 	}
 	if err := p.Config.Validate(); err != nil {
 		return nil, err
+	}
+	if (p.Config.Parameters.Method == "RC20") != (p.RC20 != nil) {
+		return nil, errors.New("RC20の手法と保存状態が一致しません")
+	}
+	if p.RC20 != nil {
+		if p.Config.Reference != "NK225" || p.Config.Product != "NK225mini" || p.Session.Kind != "Day" ||
+			p.Config.Cap != 1 || p.Research != nil || p.Selected != nil || p.P05 != nil || p.S01 != nil || p.Paper != nil {
+			return nil, errors.New("RC20の保存口座の構成が不正です")
+		}
+		if err := p.bindRules(); err != nil {
+			return nil, err
+		}
+		return &p, p.restoreRC20()
 	}
 	if selectedMethod(p.Config.Parameters.Method) {
 		if p.Selected == nil || p.P05 != nil || p.Research != nil || p.S01 != nil {

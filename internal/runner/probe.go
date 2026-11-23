@@ -27,7 +27,11 @@ func Probe(ctx context.Context, cfg config.Config) error {
 	for _, f := range reg.Futures {
 		known[f.FutureCode] = f
 	}
-	wanted := map[string]bool{"TOPIX": true, "NK225": true}
+	references := feedReferences(cfg)
+	wanted := map[string]bool{}
+	for _, ref := range references {
+		wanted[ref] = true
+	}
 	for _, mc := range cfg.Markets {
 		if mc.Enabled {
 			wanted[mc.Product] = true
@@ -54,11 +58,13 @@ func Probe(ctx context.Context, cfg config.Config) error {
 		return nil
 	}
 	fmt.Printf("上流接続=%t / 立会=%s / 注文鮮度=%t / 建玉鮮度=%t\n", view.Connected, view.Session.Name, !view.BrokerStale, !view.PositionsStale)
-	bundle, err := fetchCandles(ctx, client)
+	bundle, err := fetchCandles(ctx, client, references...)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("当場=%s / TOPIX確定足%d本 / NK225確定足%d本\n", bundle.One["TOPIX"].Snapshot.SessionID, len(bundle.One["TOPIX"].Data), len(bundle.One["NK225"].Data))
+	for _, ref := range references {
+		fmt.Printf("当場=%s / %s確定足%d本\n", bundle.One[ref].Snapshot.SessionID, ref, len(bundle.One[ref].Data))
+	}
 	streamCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	seen := map[string]bool{}

@@ -181,6 +181,7 @@ func encodeWebSettings(settings WebSettings) ([]byte, error) {
 }
 
 var webComments = map[string]string{
+	"runtime.rc20_history_directory":      "RC20の過去データのフォルダ。空欄は同梱履歴と蓄積分を使用します。",
 	".settings_version":                   "標準設定の移行版。アプリが管理します。手法を選び直した後の再移行を防ぐため変更しないでください。",
 	"web.host":                            "画面の待受IP。0.0.0.0は全IPv4、127.0.0.1は同じPCのみ。変更は再起動で反映します。",
 	"web.port":                            "画面のポート番号（1〜65535）。controllerと別の番号を指定し、変更は再起動で反映します。",

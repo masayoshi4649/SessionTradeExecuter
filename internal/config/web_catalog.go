@@ -21,6 +21,7 @@ type RuleChoice struct {
 	Reason     string `json:"reason"`
 	WindowOnly bool   `json:"window_only"`
 	WindowHint string `json:"window_hint"`
+	Product    string `json:"product,omitempty"`
 }
 
 // ListRuleChoices は銘柄接頭辞のある実TOMLを列挙し、内容を実行エンジンの型で検査します。
@@ -68,6 +69,10 @@ func ListRuleChoices(cfg Config) ([]RuleChoice, error) {
 			choice.Reason = fmt.Sprintf("ルール本文を読み込めません: %v", err)
 		} else {
 			choice.Supported = true
+			choice.Product = rules.ExecutionProduct(profile)
+			if profile == "rc20" {
+				choice.WindowHint = "日経225mini・デイ専用。開始20分待機し、新規予約と保有を売買合計1枚に限定します"
+			}
 			_, dayErr := rules.SelectProfile(reference, "Day", name)
 			_, nightErr := rules.SelectProfile(reference, "Night", name)
 			choice.Day, choice.Night = dayErr == nil, nightErr == nil

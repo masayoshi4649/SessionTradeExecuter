@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
@@ -31,6 +32,9 @@ func (c *Config) loadRules() error {
 		sets := map[string]*rules.Set{}
 		for _, profile := range rules.ProfileNames() {
 			set, err := rules.LoadFor(filepath.Join(directory, rules.FileName(profile)), profile)
+			if profile == "rc20" && os.IsNotExist(err) && !c.usesRC20() {
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("ルール%sの読込: %w", profile, err)
 			}
@@ -54,15 +58,46 @@ func (c *Config) loadRules() error {
 	return nil
 }
 
+// usesRC20 は実効時間帯にRC20が含まれるかを確認します。
+//
+// 引数: なし。受け手Configの有効な商品・時間帯を使用します。
+// 返り値: bool はRC20が選択されている場合にtrueです。旧配布のルールフォルダとの互換検査にも使います。
+func (c Config) usesRC20() bool {
+	for _, item := range c.Instruments {
+		for _, part := range instrumentMethods(item) {
+			if NameOfMethod(Reference(item.Product), part.Method) == "NK225_RC20" {
+				return true
+			}
+		}
+	}
+	for _, part := range c.MethodWindows() {
+		if part.Method == "RC20" || part.Method == "NK225_RC20" {
+			return true
+		}
+	}
+	return false
+}
+
 // RuleHash は起動時に固定した条件の指紋を返します。
 //
 // 引数: なし。返り値: stringはSHA256、D07も外部指定もない場合は空文字です。
 func (c Config) RuleHash() string {
+	return c.ruleHash(true)
+}
+
+// ruleHash は監査全体又は復元互換用の条件指紋を計算します。
+//
+// 引数: includeRC20(bool) は新しい条件も集約する場合にtrueです。
+// 返り値: string は有効なルール一式のSHA256です。
+func (c Config) ruleHash(includeRC20 bool) string {
 	if c.RuleSets == nil {
 		return c.RuleSet.Hash()
 	}
 	values := map[string]string{}
 	for profile, set := range c.RuleSets {
+		if profile == "rc20" && !includeRC20 {
+			continue
+		}
 		values[rules.Name(profile)] = set.Hash()
 	}
 	data, _ := json.Marshal(values)
@@ -121,7 +156,7 @@ func (c *Config) bindDefaultRules() error {
 	needed := map[string]bool{}
 	add := func(reference, kind, method string) {
 		profile, err := rules.SelectProfile(reference, kind, method)
-		if err == nil && (profile == "d07" || profile == "s01" || profile == "p05" || profile == "d164_15" || profile == "p164_06" || profile == "u165_03") {
+		if err == nil && (profile == "rc20" || profile == "d07" || profile == "s01" || profile == "p05" || profile == "d164_15" || profile == "p164_06" || profile == "u165_03") {
 			needed[profile] = true
 		}
 	}

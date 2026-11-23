@@ -13,7 +13,7 @@ var profileDefaults sync.Map
 //
 // 引数: なし。返り値: []stringは互換用の内部名です。利用者向けにはName/FileNameを使用します。
 func ProfileNames() []string {
-	return []string{"d164_15", "p164_06", "u165_03", "s01", "p05", "d07", "tg04", "pg04", "t06_topix", "t06_nk225", "t04", "u06"}
+	return []string{"rc20", "d164_15", "p164_06", "u165_03", "s01", "p05", "d07", "tg04", "pg04", "t06_topix", "t06_nk225", "t04", "u06"}
 }
 
 // Name は銘柄を含む公開手法名を返します。
@@ -21,6 +21,8 @@ func ProfileNames() []string {
 // 引数: profile(string)は内部名。返り値: stringは銘柄_ID、未知なら空文字です。
 func Name(profile string) string {
 	switch profile {
+	case "rc20":
+		return "NK225_RC20"
 	case "d164_15":
 		return "NK225_D164_15"
 	case "p164_06":
@@ -75,6 +77,8 @@ func (s *Set) Name() string {
 func SpecsFor(profile string) []Spec {
 	var items []Spec
 	switch profile {
+	case "rc20":
+		items = rc20Specs()
 	case "d164_15":
 		items = append(append(Specs(), s01Specs()...), d16415Specs()...)
 	case "p164_06":
@@ -147,6 +151,8 @@ func SelectProfile(reference, kind, method string) (string, error) {
 		}
 	}
 	switch reference + "/" + kind + "/" + method {
+	case "NK225/Day/RC20":
+		return "rc20", nil
 	case "NK225/Day/D164_15":
 		return "d164_15", nil
 	case "NK225/Night/P164_06":

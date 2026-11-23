@@ -1,0 +1,34 @@
+{
+  "start": 1791416700,
+  "end": 1791441900,
+  "trades": [
+    {
+      "request_line": 7563,
+      "entry_line": 7584,
+      "entry_price": 69820.0,
+      "entry_time": 1791417962.0,
+      "side": 0,
+      "status": 2,
+      "exit_line": 23116,
+      "exit_price": 69470.0,
+      "exit_time": 1791419991.0,
+      "width": 350,
+      "net": -36077.0,
+      "origin": 0
+    },
+    {
+      "request_line": 54594,
+      "entry_line": 54611,
+      "entry_price": 69590.0,
+      "entry_time": 1791424862.0,
+      "side": 0,
+      "status": 4,
+      "exit_line": 134257,
+      "exit_price": 69330.0,
+      "exit_time": 1791440941.0,
+      "width": 350,
+      "net": -27077.0,
+      "origin": 0
+    }
+  ]
+}

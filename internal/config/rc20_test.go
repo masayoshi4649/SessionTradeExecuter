@@ -1,0 +1,75 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
+)
+
+// TestRC20ProductAndSession は実商品と時間帯の制約を、暗黙・明示のどちらでも検査します。
+//
+// 引数: t(*testing.T) は試験の報告先です。返り値: なし。
+func TestRC20ProductAndSession(t *testing.T) {
+	for _, product := range []string{"NK225mini", "NK225", "NK225micro", "TOPIXmini"} {
+		for _, phase := range []string{"Day", "Night"} {
+			for _, explicit := range []bool{false, true} {
+				cfg := Defaults()
+				cfg.Products = standardProducts()
+				cfg.Market = &SingleMarket{Product: product, MaxPerSide: 1}
+				if explicit {
+					cfg.Windows = []MethodWindow{{ID: phase, Session: phase, Start: "SESSION_START", End: "SESSION_END", Method: "RC20"}}
+				} else if phase == "Day" {
+					cfg.Methods.Day = "RC20"
+				} else {
+					cfg.Methods.Night = "RC20"
+				}
+				err := cfg.Validate()
+				want := product == "NK225mini" && phase == "Day"
+				if (err == nil) != want {
+					t.Fatalf("商品=%s、時間帯=%s、明示枠=%v、結果=%v", product, phase, explicit, err)
+				}
+				if want && len(cfg.RuleExpressionsForMethod("NK225", phase, "RC20")) != 6 {
+					t.Fatal("RC20の固定出口6式を読めません")
+				}
+			}
+		}
+	}
+}
+
+// TestRC20ExistingRuleDirectory は旧手法の復元指紋、未配置・改変ルールの取扱いを照合します。
+//
+// 引数: t(*testing.T) は試験の報告先です。返り値: なし。
+func TestRC20ExistingRuleDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, profile := range rules.ProfileNames() {
+		if profile != "rc20" {
+			if err := os.WriteFile(filepath.Join(dir, rules.FileName(profile)), rules.Content(profile), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cfg := Defaults()
+	cfg.Root, cfg.RuleEngine.Directory = dir, "."
+	cfg.Market = &SingleMarket{Product: "NK225mini", MaxPerSide: 1}
+	cfg.Methods.Day = "D07"
+	if err := cfg.loadRules(); err != nil {
+		t.Fatal(err)
+	}
+	original := cfg.Signature()
+	cfg.Methods.Day = "RC20"
+	if err := cfg.loadRules(); err == nil {
+		t.Fatal("選択中のRC20に必須の式ファイルを省略できました")
+	}
+	if err := os.WriteFile(filepath.Join(dir, rules.FileName("rc20")), rules.Content("rc20"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.loadRules(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Methods.Day = "D07"
+	if got := cfg.Signature(); got != original {
+		t.Fatal("使用していないRC20を追加しただけで、従来手法の復元指紋が変わりました")
+	}
+}

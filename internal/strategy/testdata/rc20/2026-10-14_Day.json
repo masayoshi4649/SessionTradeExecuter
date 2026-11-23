@@ -1,0 +1,20 @@
+{
+  "start": 1791935100,
+  "end": 1791960300,
+  "trades": [
+    {
+      "request_line": 64758,
+      "entry_line": 64787,
+      "entry_price": 68390.0,
+      "entry_time": 1791944766.0,
+      "side": 0,
+      "status": 5,
+      "exit_line": 107509,
+      "exit_price": 68420.0,
+      "exit_time": 1791955154.0,
+      "width": 400,
+      "net": 1923.0,
+      "origin": 0
+    }
+  ]
+}

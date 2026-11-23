@@ -102,6 +102,32 @@ func instrumentMethods(item Instrument) []MethodWindow {
 // 引数: なし。受け手Configの時間帯・米国開始設定・選択商品を使用します。
 // 返り値: errorは不正又は重複です。実立会の範囲はschedule.ResolveSlotがcontroller時計で最終検査します。
 func (c Config) ValidateMethodWindows() error {
+	reference, market := c.Selected()
+	product := market.Product
+	if c.Market != nil {
+		product = c.Market.Product
+		reference = Reference(product)
+	}
+	// 発注商品を限定した手法は、昼夜の旧形式と明示枠の双方で検査します。
+	for _, window := range c.MethodWindows() {
+		profile, err := rules.SelectProfile(reference, window.Session, window.Method)
+		if err != nil {
+			// 旧形式の未知手法は従来どおり戦略生成で拒否します。
+			if id, _ := ShortMethodID(reference, window.Method); id == "RC20" {
+				return err
+			}
+			continue
+		}
+		if required := rules.ExecutionProduct(profile); required != "" {
+			if product != required {
+				return fmt.Errorf("%sの発注商品は%sに限定されます", window.Method, required)
+			}
+			if c.RuleEngine.File != "" {
+				return fmt.Errorf("%sの条件はrule_engine.directory又は標準式で指定してください", window.Method)
+			}
+		}
+	}
+	// ----------------------------------------
 	if len(c.Windows) == 0 {
 		if c.Windows != nil {
 			return fmt.Errorf("windowsを明示する場合は最低1枠が必要です。全て静観する場合もmethodが空文字の静観枠を指定してください")
@@ -115,10 +141,6 @@ func (c Config) ValidateMethodWindows() error {
 	}
 	if len(c.Windows) > 64 {
 		return fmt.Errorf("時間帯は商品ごとに64枠以内にしてください")
-	}
-	reference, _ := c.Selected()
-	if reference == "" && c.Market != nil {
-		reference = Reference(c.Market.Product)
 	}
 	seen := map[string]bool{}
 	for _, window := range c.Windows {

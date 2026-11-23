@@ -107,7 +107,7 @@ func (a *app) entryBlockReason(m *marketRuntime, now time.Time) string {
 	if reason := a.slotBlockReason(m, now); reason != "" {
 		return reason
 	}
-	if !now.Before(m.Saved.Plan.ForceClose) {
+	if !now.Before(entryDeadline(m)) {
 		return "新規終了・場内返済"
 	}
 	if reason := a.accountBlockReason(now); reason != "" {
@@ -116,7 +116,7 @@ func (a *app) entryBlockReason(m *marketRuntime, now time.Time) string {
 	if !a.view.Session.StartsAt.Equal(m.Saved.Plan.Start) {
 		return "口座と履歴の立会照合待ち"
 	}
-	if a.bundle.One["TOPIX"].Snapshot.Generation != a.generation {
+	if a.bundle.One[a.marketReferences()[0]].Snapshot.Generation != a.generation {
 		return "履歴世代の再同期待ち"
 	}
 	if m.Manager.HasPending() {
@@ -125,7 +125,7 @@ func (a *app) entryBlockReason(m *marketRuntime, now time.Time) string {
 	if m.OwnershipProblem != "" {
 		return "所有建玉と口座の照合待ち"
 	}
-	for _, ref := range []string{"TOPIX", "NK225"} {
+	for _, ref := range decisionReferences(m) {
 		q, ok := a.validQuote(ref, now)
 		if !ok {
 			return ref + "の新鮮な正常気配待ち"

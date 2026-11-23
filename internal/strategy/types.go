@@ -222,6 +222,7 @@ type History struct {
 
 // Observation は一件の参照ラージ板から作った因果的特徴です。
 type Observation struct {
+	RC20                             RC20Decision `json:",omitzero"`
 	Reference                        string
 	Time, Received                   float64
 	Index                            int64
@@ -265,6 +266,7 @@ type LotTarget struct {
 
 // Signal は発注依頼です。Quantity は注文枚数、Side は買い 1 / 売り -1 です。
 type Signal struct {
+	ValidUntil  float64         `json:"valid_until,omitempty"`
 	ID          string          `json:"id"`
 	Owner       string          `json:"owner"`
 	Action      string          `json:"action"`

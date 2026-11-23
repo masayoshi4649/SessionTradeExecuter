@@ -12,7 +12,7 @@ func ParametersForMethod(reference, kind, id string) (Parameters, error) {
 		p.Method = id
 		return p, nil
 	}
-	if reference == "NK225" && kind == "Day" && id == "S01" {
+	if reference == "NK225" && kind == "Day" && (id == "S01" || id == "RC20") {
 		p := DefaultParameters(reference, kind)
 		p.Method = id
 		return p, nil

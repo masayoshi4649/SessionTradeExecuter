@@ -76,6 +76,7 @@ type quote struct {
 
 type app struct {
 	cfg                              config.Config
+	references                       []string
 	client, history                  *controller.Client
 	store                            *journal.Store
 	markets                          map[string]*marketRuntime
@@ -95,7 +96,9 @@ type app struct {
 	inputCounts, decisionCounts      map[string]uint64
 	lastIgnored                      map[string]string
 	preparing                        bool
-	prepareBuffer                    []bufferedBoard
+	prepareBuffer                    []bufferedInput
+	rcCachedSession                  string
+	rcCachedBar                      time.Time
 	lastMessage                      map[string]time.Time
 	nextCheckpoint, nextStatus       time.Time
 	nextSessionReport                time.Time
@@ -109,7 +112,7 @@ type app struct {
 	submissionClock                  func(time.Time) time.Time
 }
 
-type bufferedBoard struct {
+type bufferedInput struct {
 	Event   feedEvent
 	InputID int64
 }
@@ -220,7 +223,7 @@ func runControlled(parent context.Context, cfg config.Config, control *Control, 
 		return err
 	}
 	defer store.Close()
-	a := &app{cfg: cfg, client: client, history: history, store: store, control: control, publish: publish,
+	a := &app{cfg: cfg, references: feedReferences(cfg), client: client, history: history, store: store, control: control, publish: publish,
 		markets: map[string]*marketRuntime{}, registrations: map[string]controller.Future{},
 		symbols: map[string]string{}, quotes: map[string]quote{}, lastSource: map[string]float64{}, lastHandled: map[string]time.Time{}, lastMessage: map[string]time.Time{}, started: time.Now()}
 	defer func() {
@@ -327,16 +330,25 @@ func runControlled(parent context.Context, cfg config.Config, control *Control, 
 					}
 				}
 			} else if !a.stopping && !a.detaching() {
-				snap := a.bundle.One["TOPIX"].Snapshot
+				snap := a.bundle.One[a.marketReferences()[0]].Snapshot
 				if result.Prepared.Plan.ID == snap.SessionID && result.Prepared.Generation == snap.Generation {
 					if err = a.activate(result.Prepared); err != nil {
 						return err
 					}
 					for _, b := range a.prepareBuffer {
-						if b.Event.At.After(a.cutoff) {
-							if err = a.processReference(runCtx, b.Event, b.InputID); err != nil {
-								return err
+						if !b.Event.At.After(a.cutoff) {
+							continue
+						}
+						if b.Event.Kind == "足" {
+							snapshot := b.Event.Candles.One[a.marketReferences()[0]].Snapshot
+							if snapshot.SessionID == a.plan.ID && snapshot.Generation == a.generation {
+								err = a.addCandles(b.Event.Candles, b.Event.At)
 							}
+						} else {
+							err = a.processReference(runCtx, b.Event, b.InputID)
+						}
+						if err != nil {
+							return err
 						}
 					}
 				}
@@ -354,11 +366,12 @@ func runControlled(parent context.Context, cfg config.Config, control *Control, 
 			a.prepareBuffer = nil
 			preparingDone = make(chan struct{})
 			bundle := a.bundle
+			referenceSymbol := a.registrations["NK225"].Symbol
 			done := preparingDone
 			go func() {
 				defer close(done)
 				defer cancelPrep()
-				p, e := prepare(prepCtx, a.history, a.cfg, bundle, a.store)
+				p, e := prepare(prepCtx, a.history, a.cfg, bundle, a.store, referenceSymbol)
 				preparedCh <- prepareResult{p, e}
 			}()
 		}
@@ -446,7 +459,27 @@ func (a *app) handle(ctx context.Context, e feedEvent) error {
 		}
 	case "足":
 		a.bundle = e.Candles
-		snap := e.Candles.One["TOPIX"].Snapshot
+		if a.preparing && rcConfigured(a.cfg) {
+			a.prepareBuffer = append(a.prepareBuffer, bufferedInput{Event: e})
+		}
+		if rcConfigured(a.cfg) {
+			five := e.Candles.Five["NK225"]
+			symbol := a.registrations["NK225"].Symbol
+			var latest time.Time
+			for _, c := range five.Data {
+				if c.Closed && c.Time.After(latest) && !c.Time.Add(5*time.Minute).After(five.Snapshot.AsOf) {
+					latest = c.Time
+				}
+			}
+			if symbol != "" && !latest.IsZero() && (a.rcCachedSession != five.Snapshot.SessionID || latest.After(a.rcCachedBar)) {
+				s := rcSessionBars{Session: five.Snapshot.SessionID, Contract: symbol, Start: five.Snapshot.Session.StartsAt, End: five.Snapshot.Session.EndsAt, Bars: five.Data}
+				if err := saveRCBars(a.cfg, s, five.Snapshot.AsOf); err != nil {
+					return err
+				}
+				a.rcCachedSession, a.rcCachedBar = s.Session, latest
+			}
+		}
+		snap := e.Candles.One[a.marketReferences()[0]].Snapshot
 		if a.features != nil && snap.SessionID == a.plan.ID && snap.Generation == a.generation {
 			if err := a.addCandles(e.Candles, e.At); err != nil {
 				return err
@@ -462,18 +495,18 @@ func (a *app) handle(ctx context.Context, e feedEvent) error {
 //
 // 引数: なし。返り値: boolは同期準備が必要な場合trueです。
 func (a *app) needsPrepare() bool {
-	snap, ok := a.bundle.One["TOPIX"]
+	references := a.marketReferences()
+	snap, ok := a.bundle.One[references[0]]
 	if !ok || a.view.Session == nil {
 		return false
 	}
 	if !snap.Snapshot.Session.StartsAt.Equal(a.view.Session.StartsAt) {
 		return false
 	}
-	if _, ok = a.registrations["TOPIX"]; !ok {
-		return false
-	}
-	if _, ok = a.registrations["NK225"]; !ok {
-		return false
+	for _, ref := range references {
+		if _, ok = a.registrations[ref]; !ok {
+			return false
+		}
 	}
 	for _, m := range a.markets {
 		if _, ok = a.registrations[a.cfg.Markets[m.Reference].Product]; !ok {
@@ -626,7 +659,14 @@ func (a *app) activate(p *prepared) error {
 //
 // 引数: b(candleBundle)、at(time.Time)。返り値: errorは未来足・改訂足です。
 func (a *app) addCandles(b candleBundle, at time.Time) error {
-	for _, ref := range []string{"TOPIX", "NK225"} {
+	if a.features.RCEntry != nil {
+		rcCandleBatch(a.features.RCEntry, 1, b.One["NK225"], at, false)
+		rcCandleBatch(a.features.RCEntry, 5, b.Five["NK225"], at, false)
+		if err := a.features.RCEntry.Err(); err != nil {
+			return err
+		}
+	}
+	for _, ref := range a.marketReferences() {
 		for _, interval := range []int{60, 300} {
 			data := b.One[ref]
 			if interval == 300 {
@@ -661,7 +701,7 @@ func (a *app) onBoard(ctx context.Context, e feedEvent) error {
 		}
 	}
 	var id int64
-	snapshot := a.bundle.One["TOPIX"].Snapshot
+	snapshot := a.bundle.One[a.marketReferences()[0]].Snapshot
 	if snapshot.SessionID != "" && snapshot.Generation != "" && !e.At.Before(snapshot.Session.StartsAt) && e.At.Before(snapshot.Session.EndsAt) {
 		var err error
 		id, err = a.store.RecordBook(snapshot.SessionID, snapshot.Generation, code, e.At, raw)
@@ -679,7 +719,7 @@ func (a *app) onBoard(ctx context.Context, e feedEvent) error {
 	}
 	a.inputCounts[code]++
 	if a.preparing && (code == "TOPIX" || code == "NK225") {
-		a.prepareBuffer = append(a.prepareBuffer, bufferedBoard{e, id})
+		a.prepareBuffer = append(a.prepareBuffer, bufferedInput{Event: e, InputID: id})
 	}
 	return a.processReference(ctx, e, id)
 }
@@ -706,6 +746,9 @@ func (a *app) processReference(ctx context.Context, e feedEvent, id int64) error
 	if clock.Before(a.plan.Start) || !clock.Before(a.plan.End) {
 		a.ignoreReference(code, "当場外の価格時刻")
 		return nil
+	}
+	if code == "NK225" && a.features.RCContract != "" && a.features.RCContract != e.Board.Symbol {
+		return fmt.Errorf("RC20の日経ラージ限月が場中に変わりました。準備時=%s、受信=%s", a.features.RCContract, e.Board.Symbol)
 	}
 	if clock.After(e.At) {
 		a.ignoreReference(code, "価格時刻が端末の受信時刻より未来")
@@ -1015,7 +1058,7 @@ func (a *app) dispatch(ctx context.Context, m *marketRuntime, now time.Time) err
 	item := m.Saved.Queue[0]
 	s := item.Signal
 	quiet := a.quiet(m, now)
-	if s.Action == "new" && (a.stopping || !a.entriesEnabled() || a.slotBlockReason(m, now) != "" || !now.Before(m.Saved.Plan.ForceClose) || quiet && quietOwner(m, s.Owner) ||
+	if s.Action == "new" && (a.stopping || !a.entriesEnabled() || a.slotBlockReason(m, now) != "" || entryExpired(m, s, now) || quiet && quietOwner(m, s.Owner) ||
 		now.Sub(item.Created) > duration(a.cfg.Runtime.EntryOrderTimeoutSeconds)) {
 		if err := m.Portfolio.OnOrderRejected(s.ID); err != nil {
 			return err
@@ -1087,7 +1130,7 @@ func (a *app) dispatch(ctx context.Context, m *marketRuntime, now time.Time) err
 	if s.Action == "new" {
 		checkedAt := a.submissionTime(now)
 		if a.stopping || !a.entriesEnabled() || a.slotBlockReason(m, checkedAt) != "" ||
-			!checkedAt.Before(m.Saved.Plan.ForceClose) ||
+			entryExpired(m, s, checkedAt) ||
 			checkedAt.Sub(item.Created) > duration(a.cfg.Runtime.EntryOrderTimeoutSeconds) ||
 			a.quiet(m, checkedAt) && quietOwner(m, s.Owner) {
 			release()
@@ -1109,6 +1152,12 @@ func (a *app) dispatch(ctx context.Context, m *marketRuntime, now time.Time) err
 		intent.ExpiresAt = checkedAt.Add(duration(a.cfg.Runtime.EntryOrderTimeoutSeconds))
 		if intent.ExpiresAt.After(a.view.Session.SendUntil) {
 			intent.ExpiresAt = a.view.Session.SendUntil
+		}
+		if s.ValidUntil > 0 && intent.ExpiresAt.After(timeFrom(s.ValidUntil)) {
+			intent.ExpiresAt = timeFrom(s.ValidUntil)
+		}
+		if limit := entryDeadline(m); intent.ExpiresAt.After(limit) {
+			intent.ExpiresAt = limit
 		}
 	}
 	_, sendErr := m.Manager.Submit(ctx, a.client, intent, a.view)
@@ -1197,8 +1246,8 @@ func (a *app) tick(ctx context.Context, now time.Time) error {
 				continue
 			}
 		}
-		terminal := a.stopping || !now.Before(m.Saved.Plan.ForceClose)
-		entriesOff := !a.entriesEnabled() || a.slotClockReversed(m, now)
+		terminal := a.stopping || !now.Before(closeDeadline(m))
+		entriesOff := !a.entriesEnabled() || a.slotClockReversed(m, now) || !now.Before(entryDeadline(m))
 		quiet := a.quiet(m, now)
 		if terminal || entriesOff || quiet {
 			kept := m.Saved.Queue[:0]
@@ -1242,8 +1291,8 @@ func (a *app) tick(ctx context.Context, now time.Time) error {
 		signals := []strategy.Signal{}
 		if terminal {
 			signals = m.Portfolio.Flatten(seconds(now), "運転停止またはセッション内返済")
-		} else if a.staleBeyondGrace(now) {
-			signals = m.Portfolio.Flatten(seconds(now), "データ受信中断が猶予時間を超過")
+		} else if a.staleBeyondGrace(m, now) {
+			signals = m.Portfolio.FlattenTemporary(seconds(now), "データ受信中断が猶予時間を超過")
 		} else if quiet {
 			if m.Portfolio.Research != nil || m.Portfolio.P05 != nil {
 				signals = m.Portfolio.Flatten(seconds(now), "米国現物開始の静観")
@@ -1280,9 +1329,10 @@ func (a *app) tick(ctx context.Context, now time.Time) error {
 
 // staleBeyondGrace は短い通信断を許容し、長い判断不能だけを返済要求に変えます。
 //
-// 引数: now(time.Time)。返り値: boolは両参照市場のいずれかで猶予を超えた場合です。
-func (a *app) staleBeyondGrace(now time.Time) bool {
-	for _, ref := range []string{"TOPIX", "NK225"} {
+// 引数: m（*marketRuntime）は運転中の手法、now（time.Time）は評価時計です。
+// 返り値: boolはその手法が判断に使う市場の受信が猶予を超えた場合です。
+func (a *app) staleBeyondGrace(m *marketRuntime, now time.Time) bool {
+	for _, ref := range decisionReferences(m) {
 		last := a.quotes[ref].Received
 		if last.IsZero() {
 			last = a.started

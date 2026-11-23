@@ -40,6 +40,7 @@ type WebSchedule struct {
 
 // WebRuntime は保存先と受信鮮度・運転猶予の公開設定です。
 type WebRuntime struct {
+	RC20HistoryDirectory     string  `json:"rc20_history_directory" toml:"rc20_history_directory"`
 	DataDirectory            string  `json:"data_directory" toml:"data_directory"`
 	LogDirectory             string  `json:"log_directory" toml:"log_directory"`
 	QuoteMaxAgeSeconds       float64 `json:"quote_max_age_seconds" toml:"quote_max_age_seconds"`

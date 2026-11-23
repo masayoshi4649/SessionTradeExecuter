@@ -39,16 +39,18 @@ type bootstrapRow struct {
 // prepare は同じ立会世代の全履歴を保存し、過去発注なしで特徴だけを準備します。
 //
 // 引数: ctx context.Context、client *controller.Client、cfg config.Config、bundle candleBundle、store *journal.Store は中断・履歴取得・設定・足履歴・市場正本です。
+// referenceSymbol（...string）は登録済みの日経ラージ限月です。
 // 返り値: *prepared は暖機済み特徴と観測列、error は世代混在・保存・準備失敗です。
-func prepare(ctx context.Context, client *controller.Client, cfg config.Config, bundle candleBundle, store *journal.Store) (*prepared, error) {
+func prepare(ctx context.Context, client *controller.Client, cfg config.Config, bundle candleBundle, store *journal.Store, referenceSymbol ...string) (*prepared, error) {
 	cutoff := time.Now()
-	log.Printf("[履歴準備開始] 二市場の原板を取得します")
-	histories, err := loadBooks(ctx, client, cutoff)
+	references := feedReferences(cfg)
+	log.Printf("[履歴準備開始] %v の原板を取得します", references)
+	histories, err := loadBooks(ctx, client, cutoff, references...)
 	if err != nil {
 		return nil, err
 	}
 	received := time.Now()
-	result, err := prepareHistory(ctx, cfg, bundle, histories, store, cutoff, received)
+	result, err := prepareHistory(ctx, cfg, bundle, histories, store, cutoff, received, referenceSymbol...)
 	if err != nil {
 		return nil, err
 	}
@@ -59,12 +61,13 @@ func prepare(ctx context.Context, client *controller.Client, cfg config.Config, 
 // prepareHistory は保存済みの取得応答を検査し、時計順に特徴へ投入します。
 //
 // 引数: ctx context.Context、cfg config.Config、bundle candleBundle、histories map[string]controller.BookHistory、store *journal.Store、cutoff/received time.Time は因果境界と実取込時刻です。
+// referenceSymbol（...string）は当場の最初の板を受ける前にも特定できる登録限月です。
 // 返り値: *prepared は注文を生成しない暖機結果、error は保存または入力不整合です。
-func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle, histories map[string]controller.BookHistory, store *journal.Store, cutoff, received time.Time) (*prepared, error) {
+func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle, histories map[string]controller.BookHistory, store *journal.Store, cutoff, received time.Time, referenceSymbol ...string) (*prepared, error) {
 	if store == nil || cutoff.IsZero() || received.Before(cutoff) {
 		return nil, fmt.Errorf("市場正本または履歴取込時計が不正です")
 	}
-	references := []string{"TOPIX", "NK225"}
+	references := feedReferences(cfg)
 	snapshots := []controller.Snapshot{}
 	for _, reference := range references {
 		one, oneOK := bundle.One[reference]
@@ -79,12 +82,12 @@ func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle,
 	if err := controller.ValidateSnapshots(snapshots...); err != nil {
 		return nil, err
 	}
-	base := bundle.One["TOPIX"].Snapshot
+	base := bundle.One[references[0]].Snapshot
 	plan, err := schedule.Build(base.SessionID, base.Session.StartsAt, base.Session.EndsAt, cfg.Schedule)
 	if err != nil {
 		return nil, err
 	}
-	// 特徴量は売買する一商品の手法から選び、その共通条件で両ラージを観測します。
+	// 特徴量は売買する一商品の手法から選び、その手法が使う参照市場を観測します。
 	reference, _ := cfg.Selected()
 	parameters, err := methodParameters(cfg, reference, plan.Kind)
 	if err != nil {
@@ -107,6 +110,33 @@ func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle,
 	}
 	if researchRequired {
 		features.EnableResearch()
+	}
+	if rcConfigured(cfg) && plan.Kind == "Day" {
+		symbol := ""
+		if len(referenceSymbol) > 0 {
+			symbol = referenceSymbol[0]
+		}
+		for _, board := range histories["NK225"].Data {
+			at, e := time.Parse(time.RFC3339Nano, board.CurrentPriceTime)
+			if e != nil || at.Before(plan.Start) || !at.Before(cutoff) || board.Symbol == "" {
+				continue
+			}
+			if symbol != "" && board.Symbol != symbol {
+				return nil, fmt.Errorf("RC20暖機時のラージの限月が異なります")
+			}
+			symbol = board.Symbol
+		}
+		features.RCEntry, err = prepareRCEntry(cfg, plan, symbol)
+		if err != nil {
+			return nil, err
+		}
+		features.RCOnly = rcOnly(cfg, "Day")
+		features.RCContract = symbol
+		rcCandleBatch(features.RCEntry, 1, bundle.One["NK225"], cutoff, true)
+		rcCandleBatch(features.RCEntry, 5, bundle.Five["NK225"], cutoff, true)
+		if err := features.RCEntry.Err(); err != nil {
+			return nil, err
+		}
 	}
 	if err = store.Event("履歴準備開始", plan.ID, "", base.Generation, received, map[string]any{
 		"cutoff": cutoff, "received_at": received, "snapshots": snapshots,
@@ -175,7 +205,7 @@ func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle,
 		}
 		total += len(ids)
 	}
-	log.Printf("[履歴保存完了] %s / 二市場%d行", plan.ID, total)
+	log.Printf("[履歴保存完了] %s / %v の原行%d件", plan.ID, references, total)
 	// ----------------------------------------
 	// 暖機では取得済みの確定足を各足の名目公開時刻に置く。本受信へは流用しない。
 	for _, reference := range references {

@@ -63,6 +63,7 @@ func TestWebSettingsRoundTripKeepsOriginalFiles(t *testing.T) {
 	settings.Controller.AccountPollSeconds = 3
 	settings.Schedule.USOpenJST = "23:35"
 	settings.Runtime.QuoteMaxAgeSeconds = 45
+	settings.Runtime.RC20HistoryDirectory = "過去データ/NK225"
 	settings.Instruments[1].Mode = "live"
 	settings.Instruments[1].MaxPerSide = 11
 	settings.Instruments[1].Day = "NK225_D07"
@@ -87,7 +88,7 @@ func TestWebSettingsRoundTripKeepsOriginalFiles(t *testing.T) {
 		t.Fatalf("保存後の再起動で設定が変わりました: %v/%v\n%+v\n%+v", err, wantErr, got, want)
 	}
 	workers, err := reloaded.WorkerConfigs()
-	if err != nil || workers[1].Trading.DryRun || workers[1].MethodID("Day") != "D07" || workers[1].Markets["NK225"].MaxPerSide != 11 {
+	if err != nil || workers[1].Trading.DryRun || workers[1].MethodID("Day") != "D07" || workers[1].Markets["NK225"].MaxPerSide != 11 || workers[1].Runtime.RC20HistoryDirectory != "過去データ/NK225" {
 		t.Fatal("保存した商品設定が運転へ反映されません", err)
 	}
 	if reloaded.Products["NK225mini"].PointValue != 100 || reloaded.Startup.Action != cfg.Startup.Action {

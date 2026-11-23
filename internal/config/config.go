@@ -65,6 +65,7 @@ type Trading struct {
 }
 
 type Runtime struct {
+	RC20HistoryDirectory     string  `toml:"rc20_history_directory"`
 	DataDirectory            string  `toml:"data_directory"`
 	LogDirectory             string  `toml:"log_directory"`
 	QuoteMaxAgeSeconds       float64 `toml:"quote_max_age_seconds"`
@@ -182,6 +183,9 @@ func Load(directory string) (Config, error) {
 		meta, err := toml.Decode(string(overlay), &settings)
 		if err != nil || len(meta.Undecoded()) != 0 {
 			return c, fmt.Errorf("%sの設定が不正です: %v / %v", webOverlayName, err, meta.Undecoded())
+		}
+		if !meta.IsDefined("runtime", "rc20_history_directory") {
+			settings.Runtime.RC20HistoryDirectory = c.Runtime.RC20HistoryDirectory
 		}
 		for _, item := range settings.Instruments {
 			if item.Mode != "off" && item.Mode != "dryrun" && item.Mode != "live" {
@@ -475,7 +479,7 @@ func (c Config) Signature() string {
 	digest := sha256.Sum256(raw)
 	legacy := hex.EncodeToString(digest[:])
 	if c.RuleSets != nil {
-		digest = sha256.Sum256([]byte(legacy + "/expr-profiles-v1/" + c.RuleHash()))
+		digest = sha256.Sum256([]byte(legacy + "/expr-profiles-v1/" + c.ruleHash(c.usesRC20())))
 		legacy = hex.EncodeToString(digest[:])
 	} else if c.RuleSet != nil {
 		digest = sha256.Sum256([]byte(legacy + "/expr-v1/" + c.RuleSet.Hash()))

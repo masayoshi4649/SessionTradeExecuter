@@ -54,19 +54,23 @@ func pause(ctx context.Context, wait time.Duration) bool {
 	}
 }
 
-// fetchCandles は両市場・両足の世代が一致する一組を取得します。
+// fetchCandles は指定市場の1分足と5分足を同じ立会・世代で取得します。
 //
-// 引数: ctx(context.Context)、client(*controller.Client)。
+// 引数: ctx(context.Context)、client(*controller.Client)、references(...string)は参照市場。省略時は従来の二市場。
 // 返り値: candleBundleとerror。異なる立会・世代を混合しません。
-func fetchCandles(ctx context.Context, client *controller.Client) (candleBundle, error) {
+func fetchCandles(ctx context.Context, client *controller.Client, references ...string) (candleBundle, error) {
+	if len(references) == 0 {
+		references = feedReferences(config.Config{})
+	}
 	bundle := candleBundle{One: map[string]controller.Candles{}, Five: map[string]controller.Candles{}}
 	type answer struct {
 		code, interval string
 		data           controller.Candles
 		err            error
 	}
-	replies := make(chan answer, 4)
-	for _, code := range []string{"TOPIX", "NK225"} {
+	requests := 2 * len(references)
+	replies := make(chan answer, requests)
+	for _, code := range references {
 		for _, interval := range []string{"1min", "5min"} {
 			go func(code, interval string) {
 				data, err := client.Candles(ctx, code, interval, "", time.Time{}, time.Time{})
@@ -75,7 +79,7 @@ func fetchCandles(ctx context.Context, client *controller.Client) (candleBundle,
 		}
 	}
 	var firstErr error
-	for i := 0; i < 4; i++ {
+	for range requests {
 		item := <-replies
 		if item.err != nil {
 			if firstErr == nil {
@@ -92,7 +96,7 @@ func fetchCandles(ctx context.Context, client *controller.Client) (candleBundle,
 	if firstErr != nil {
 		return bundle, firstErr
 	}
-	base := bundle.One["TOPIX"].Snapshot
+	base := bundle.One[references[0]].Snapshot
 	if base.SessionID == "" || base.Generation == "" || base.Session.StartsAt.IsZero() {
 		return bundle, fmt.Errorf("足履歴の立会・世代がありません")
 	}
@@ -100,7 +104,7 @@ func fetchCandles(ctx context.Context, client *controller.Client) (candleBundle,
 		for code, data := range items {
 			if data.Snapshot.SessionID != base.SessionID || data.Snapshot.Generation != base.Generation || data.Snapshot.Code != code ||
 				!data.Snapshot.Session.StartsAt.Equal(base.Session.StartsAt) || !data.Snapshot.Session.EndsAt.Equal(base.Session.EndsAt) {
-				return bundle, fmt.Errorf("二市場の足履歴の世代・立会が一致しません")
+				return bundle, fmt.Errorf("%sの足履歴の世代・立会が一致しません", code)
 			}
 		}
 	}
@@ -116,6 +120,16 @@ func startFeed(parent context.Context, client *controller.Client, cfg config.Con
 	out := make(chan feedEvent, 32768)
 	var workers sync.WaitGroup
 	var symbols sync.Map
+	references := feedReferences(cfg)
+	wanted := map[string]bool{}
+	for _, reference := range references {
+		wanted[reference] = true
+	}
+	for _, market := range cfg.Markets {
+		if market.Enabled {
+			wanted[market.Product] = true
+		}
+	}
 	workers.Add(3)
 	go func() {
 		defer workers.Done()
@@ -123,13 +137,7 @@ func startFeed(parent context.Context, client *controller.Client, cfg config.Con
 			reg, err := client.Registrations(ctx)
 			if err == nil {
 				for _, future := range reg.Futures {
-					wanted := future.FutureCode == "TOPIX" || future.FutureCode == "NK225"
-					for _, market := range cfg.Markets {
-						if market.Enabled && market.Product == future.FutureCode {
-							wanted = true
-						}
-					}
-					if wanted {
+					if wanted[future.FutureCode] {
 						symbols.Store(future.Symbol, true)
 					}
 				}
@@ -159,7 +167,7 @@ func startFeed(parent context.Context, client *controller.Client, cfg config.Con
 	go func() {
 		defer workers.Done()
 		for {
-			data, err := fetchCandles(ctx, client)
+			data, err := fetchCandles(ctx, client, references...)
 			kind := "足"
 			if err != nil {
 				kind = "通信"
@@ -198,16 +206,19 @@ func startFeed(parent context.Context, client *controller.Client, cfg config.Con
 
 // loadBooks は取得開始時までの当場原板を完読します。
 //
-// 引数: ctx(context.Context)、client(*controller.Client)、cutoff(time.Time)は受信範囲の上限。
-// 返り値: 市場別BookHistoryとerror。二市場の世代不一致は再取得対象です。
-func loadBooks(ctx context.Context, client *controller.Client, cutoff time.Time) (map[string]controller.BookHistory, error) {
+// 引数: ctx(context.Context)、client(*controller.Client)、cutoff(time.Time)は受信範囲の上限、references(...string)は参照市場。
+// 返り値: 市場別BookHistoryとerror。省略時は従来の二市場の世代一致を確認します。
+func loadBooks(ctx context.Context, client *controller.Client, cutoff time.Time, references ...string) (map[string]controller.BookHistory, error) {
+	if len(references) == 0 {
+		references = feedReferences(config.Config{})
+	}
 	type answer struct {
 		code string
 		data controller.BookHistory
 		err  error
 	}
-	replies := make(chan answer, 2)
-	for _, code := range []string{"TOPIX", "NK225"} {
+	replies := make(chan answer, len(references))
+	for _, code := range references {
 		go func(code string) {
 			data, err := client.Book(ctx, code, time.Time{}, cutoff)
 			replies <- answer{code, data, err}
@@ -215,7 +226,7 @@ func loadBooks(ctx context.Context, client *controller.Client, cutoff time.Time)
 	}
 	data := map[string]controller.BookHistory{}
 	var firstErr error
-	for i := 0; i < 2; i++ {
+	for range references {
 		r := <-replies
 		if r.err != nil {
 			if firstErr == nil {
@@ -228,9 +239,12 @@ func loadBooks(ctx context.Context, client *controller.Client, cutoff time.Time)
 	if firstErr != nil {
 		return nil, firstErr
 	}
-	a, b := data["TOPIX"].Snapshot, data["NK225"].Snapshot
-	if a.SessionID != b.SessionID || a.Generation != b.Generation {
-		return nil, fmt.Errorf("二市場の生板履歴の世代が異なります")
+	base := data[references[0]].Snapshot
+	for _, code := range references {
+		snapshot := data[code].Snapshot
+		if snapshot.Code != code || snapshot.SessionID == "" || snapshot.Generation == "" || snapshot.SessionID != base.SessionID || snapshot.Generation != base.Generation {
+			return nil, fmt.Errorf("%sの生板履歴の市場・立会・世代が一致しません", code)
+		}
 	}
 	return data, nil
 }

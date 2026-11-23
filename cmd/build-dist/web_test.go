@@ -39,7 +39,7 @@ func TestWebDistributionPreservesSettings(t *testing.T) {
 			tick, pointValue float64
 		}{
 			"NK225":      {2, "D164_15", "U165_03", 10, 1000},
-			"NK225mini":  {10, "D164_15", "U165_03", 5, 100},
+			"NK225mini":  {1, "RC20", "U06", 5, 100},
 			"NK225micro": {20, "D164_15", "U165_03", 5, 10},
 			"TOPIX":      {2, "T06", "T04", .5, 10000},
 			"TOPIXmini":  {10, "T06", "T04", .25, 1000},
@@ -50,7 +50,12 @@ func TestWebDistributionPreservesSettings(t *testing.T) {
 			if !ok || market.MaxPerSide != want.cap || worker.MethodID("Day") != want.day || worker.MethodID("Night") != want.night || worker.Products[market.Product].Tick != want.tick || worker.Products[market.Product].PointValue != want.pointValue {
 				t.Fatal("Web商品の手法・上限・規格が不正です", market)
 			}
-			if config.Reference(market.Product) == "NK225" && !reflect.DeepEqual(worker.Windows, config.SelectedNK225Windows()) {
+			if market.Product == "NK225mini" {
+				windows := []config.MethodWindow{{ID: "Day", Session: "Day", Start: "SESSION_START", End: "SESSION_END", Method: "NK225_RC20"}}
+				if !reflect.DeepEqual(worker.Windows, windows) {
+					t.Fatal("日経225miniがRC20の日中単独枠になっていません", worker.Windows)
+				}
+			} else if config.Reference(market.Product) == "NK225" && !reflect.DeepEqual(worker.Windows, config.SelectedNK225Windows()) {
 				t.Fatal("日経の日中D164_15・米国前P164_06・静観・後半U165_03が配布されません", worker.Windows)
 			}
 			if config.Reference(market.Product) == "TOPIX" && worker.Windows != nil {

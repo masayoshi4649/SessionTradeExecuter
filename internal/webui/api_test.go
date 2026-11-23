@@ -105,10 +105,15 @@ func TestSettingsRESTPersistenceAndIndependentModes(t *testing.T) {
 	if catalog.Code != 200 || json.Unmarshal(catalog.Body.Bytes(), &choiceList) != nil || len(choiceList.Rules) != len(rules.ProfileNames()) {
 		t.Fatal("実ファイルからのルール候補取得失敗", catalog.Body.String())
 	}
-	p05Found, s01Found := false, false
+	p05Found, s01Found, rc20Found := false, false, false
 	selectedFound := map[string]bool{}
 	for _, choice := range choiceList.Rules {
 		switch choice.Name {
+		case "NK225_RC20":
+			rc20Found = true
+			if !choice.Supported || !choice.Day || choice.Night || choice.Product != "NK225mini" {
+				t.Fatal("RC20の対象商品・日中限定の案内が不正です", choice)
+			}
 		case "NK225_D164_15", "NK225_P164_06", "NK225_U165_03":
 			day := choice.Name == "NK225_D164_15"
 			if !choice.Supported || choice.Reference != "NK225" || choice.Day != day || choice.Night == day || choice.WindowOnly == day || (!day && choice.WindowHint == "") {
@@ -129,8 +134,8 @@ func TestSettingsRESTPersistenceAndIndependentModes(t *testing.T) {
 			}
 		}
 	}
-	if !p05Found || !s01Found || len(selectedFound) != 3 {
-		t.Fatal("P05又はS01がRESTの実ルール候補にありません")
+	if !p05Found || !s01Found || !rc20Found || len(selectedFound) != 3 {
+		t.Fatal("配布した手法をRESTの候補から取得できません")
 	}
 
 	// ----------------------------------------
