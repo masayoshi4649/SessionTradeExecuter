@@ -12,26 +12,28 @@ import (
 //
 // 引数: t(*testing.T) は試験の報告先です。返り値: なし。
 func TestRC20ProductAndSession(t *testing.T) {
-	for _, product := range []string{"NK225mini", "NK225", "NK225micro", "TOPIXmini"} {
-		for _, phase := range []string{"Day", "Night"} {
-			for _, explicit := range []bool{false, true} {
-				cfg := Defaults()
-				cfg.Products = standardProducts()
-				cfg.Market = &SingleMarket{Product: product, MaxPerSide: 1}
-				if explicit {
-					cfg.Windows = []MethodWindow{{ID: phase, Session: phase, Start: "SESSION_START", End: "SESSION_END", Method: "RC20"}}
-				} else if phase == "Day" {
-					cfg.Methods.Day = "RC20"
-				} else {
-					cfg.Methods.Night = "RC20"
-				}
-				err := cfg.Validate()
-				want := product == "NK225mini" && phase == "Day"
-				if (err == nil) != want {
-					t.Fatalf("商品=%s、時間帯=%s、明示枠=%v、結果=%v", product, phase, explicit, err)
-				}
-				if want && len(cfg.RuleExpressionsForMethod("NK225", phase, "RC20")) != 6 {
-					t.Fatal("RC20の固定出口6式を読めません")
+	for method, count := range map[string]int{"RC20": 6, "RC20_CASH": 11, "RC20_POINTS": 11} {
+		for _, product := range []string{"NK225mini", "NK225", "NK225micro", "TOPIXmini"} {
+			for _, phase := range []string{"Day", "Night"} {
+				for _, explicit := range []bool{false, true} {
+					cfg := Defaults()
+					cfg.Products = standardProducts()
+					cfg.Market = &SingleMarket{Product: product, MaxPerSide: 1}
+					if explicit {
+						cfg.Windows = []MethodWindow{{ID: phase, Session: phase, Start: "SESSION_START", End: "SESSION_END", Method: method}}
+					} else if phase == "Day" {
+						cfg.Methods.Day = method
+					} else {
+						cfg.Methods.Night = method
+					}
+					err := cfg.Validate()
+					want := product == "NK225mini" && phase == "Day"
+					if (err == nil) != want {
+						t.Fatalf("商品=%s、時間帯=%s、明示枠=%v、結果=%v", product, phase, explicit, err)
+					}
+					if want && len(cfg.RuleExpressionsForMethod("NK225", phase, method)) != count {
+						t.Fatalf("%sの出口設定%d式を読めません", method, count)
+					}
 				}
 			}
 		}

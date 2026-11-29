@@ -106,19 +106,19 @@ mode = "off"
 # 商品ごとの片方向上限。RC20は新規予約と保有を買い売り合計1枚に制限します。
 max_per_side = 1
 # 日中の日経199_02入口とR02保護・再開待機の組合せです。
-day = "NK225_RC20"
+day = "NK225_RC20_POINTS"
 
 [[instruments.windows]]
 # 日中枠の識別子。
 id = "Day"
-# RC20は日中に運転します。
+# 値幅保護RC20は日中に運転します。
 session = "Day"
 # 立会開始から指標を準備し、新規は最初の20分経過後に受け付けます。
 start = "SESSION_START"
 # RC20の場末返済は通常15:29に要求し15:30までの全決済を目指します。
 end = "SESSION_END"
 # 日経225miniの日中に適用する手法。夜間は運転枠がなく全て静観です。
-method = "NK225_RC20"
+method = "NK225_RC20_POINTS"
 
 [[instruments]]
 # 発注する商品名。日経225microです。

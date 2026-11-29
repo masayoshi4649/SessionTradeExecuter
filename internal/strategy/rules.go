@@ -15,6 +15,9 @@ func (p *Portfolio) bindRules() error {
 		return err
 	}
 	p.Rules = runtime
+	if profile == "rc20_cash" || profile == "rc20_points" {
+		return p.bindRC20Trail(profile == "rc20_points")
+	}
 	if p.Paper != nil {
 		p.Paper.Rules = runtime
 	}

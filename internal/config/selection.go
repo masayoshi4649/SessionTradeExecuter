@@ -57,8 +57,11 @@ func methodShortID(reference, method string) (string, error) {
 	if method != strings.TrimSpace(method) {
 		return "", fmt.Errorf("手法IDの先頭・末尾に空白を付けないでください")
 	}
-	// 年次調査番号を含む短IDも公開IDと同じ意味で受け取ります。
-	if method == "D164_15" || method == "P164_06" || method == "U165_03" {
+	// 区切りを含む登録済みの短IDも公開IDと同じ意味で受け取ります。
+	compound := func(id string) bool {
+		return id == "RC20_CASH" || id == "RC20_POINTS" || id == "D164_15" || id == "P164_06" || id == "U165_03"
+	}
+	if compound(method) {
 		return method, nil
 	}
 	prefix, id, hasPrefix := strings.Cut(method, "_")
@@ -68,7 +71,7 @@ func methodShortID(reference, method string) (string, error) {
 	if prefix != reference || (prefix != "NK225" && prefix != "TOPIX") {
 		return "", fmt.Errorf("手法ID %q の銘柄は判断用銘柄 %s と一致しません", method, reference)
 	}
-	if id == "" || (strings.Contains(id, "_") && id != "D164_15" && id != "P164_06" && id != "U165_03") {
+	if id == "" || (strings.Contains(id, "_") && !compound(id)) {
 		return "", fmt.Errorf("手法IDは %s_手法ID の形式で指定してください: %s", reference, method)
 	}
 	return id, nil

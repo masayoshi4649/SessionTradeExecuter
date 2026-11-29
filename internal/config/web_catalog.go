@@ -70,7 +70,7 @@ func ListRuleChoices(cfg Config) ([]RuleChoice, error) {
 		} else {
 			choice.Supported = true
 			choice.Product = rules.ExecutionProduct(profile)
-			if profile == "rc20" {
+			if rules.IsRC20Profile(profile) {
 				choice.WindowHint = "日経225mini・デイ専用。開始20分待機し、新規予約と保有を売買合計1枚に限定します"
 			}
 			_, dayErr := rules.SelectProfile(reference, "Day", name)

@@ -1,0 +1,46 @@
+# NK225_RC20_POINTSの判断条件。変更は再起動時に適用します。
+# 設定形式の版。1のまま使用します。
+version = 1
+# このファイルが適用される銘柄と手法名。変更しません。
+profile = "NK225_RC20_POINTS"
+
+[expressions]
+
+# 元の片幅の95%まで順行すると広い追尾を起動します。
+# 入力: peak, width
+"rc20.broad_arm" = "peak >= 0.95 * width"
+
+# 広い追尾の床は元の片幅の80%戻り、利益方向20ptを下限とします。
+# 入力: peak, width
+"rc20.broad_floor" = "max(20.0, peak - 0.80 * width)"
+
+# 清算側の順行幅から引く1枚当たりの往復費用幅（pt）。mini端末は0.76、研究条件は10.77。
+"rc20.cost_pt" = "0.76"
+
+# 追尾を起動した後に最高順行幅から許す反落幅（pt）。
+"rc20.giveback_pt" = "75.0"
+
+# 反対主通知が連続し、一度0.25R順行、現在も20pt以上順行していれば狭い追尾を起動します。
+# 入力: move, opposite_pair, peak, width
+"rc20.narrow_arm" = "opposite_pair && peak >= 0.25 * width && move >= 20.0"
+
+# 狭い追尾の床は元の片幅の25%戻り、利益方向20ptを下限とします。
+# 入力: peak, width
+"rc20.narrow_floor" = "max(20.0, peak - 0.25 * width)"
+
+# 元の片幅まで逆行したら固定損切りします。
+# 入力: move, width
+"rc20.stop" = "move <= -width"
+
+# 元の片幅まで順行したら固定利確します。
+# 入力: move, width
+"rc20.target" = "move >= width"
+
+# 終日の追尾を起動する費用後の最大順行幅（pt）。
+"rc20.trail_arm_pt" = "300.0"
+
+# 14時30分以上15時未満の窓内で保護を起動する費用後の順行幅（pt）。
+"rc20.window_arm_pt" = "150.0"
+
+# 終盤の窓内での費用後最高順行幅に掛ける保護割合。
+"rc20.window_fraction" = "0.5"

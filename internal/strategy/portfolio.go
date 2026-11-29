@@ -41,7 +41,8 @@ type legState struct {
 
 // Portfolio は主担当・追加担当の実建玉と注文予約を独立管理します。
 type Portfolio struct {
-	RC20                        *RC20Portfolio     `json:",omitempty"`
+	RC20                        *RC20Portfolio `json:",omitempty"`
+	rcTrail                     *rcTrailPolicy
 	Selected                    *SelectedPortfolio `json:",omitempty"`
 	S01                         *S01Portfolio      `json:",omitempty"`
 	s01Fresh                    bool
@@ -77,7 +78,7 @@ func New(cfg Config, session Session) (*Portfolio, error) {
 	p := &Portfolio{Version: 1, Config: cfg, Session: session, Orders: map[string]*orderState{}, Executions: map[string]Fill{}, LastIndex: -1, PaperInputOrigin: -1, PaperRows: map[int64]int64{}}
 	p.Core = legState{Position: Position{Owner: "core"}, CloseTarget: -1, PaperCampaign: -1}
 	p.Extra = legState{Position: Position{Owner: "extra"}, CloseTarget: -1, PaperCampaign: -1}
-	if cfg.Parameters.Method == "RC20" {
+	if cfg.Parameters.Method == "RC20" || cfg.Parameters.Method == "RC20_CASH" || cfg.Parameters.Method == "RC20_POINTS" {
 		if cfg.Reference != "NK225" || cfg.Product != "NK225mini" || session.Kind != "Day" || cfg.Cap != 1 {
 			return nil, errors.New("RC20は日経225miniの日中・1枚専用です")
 		}
@@ -561,7 +562,7 @@ func Restore(data []byte) (*Portfolio, error) {
 	if err := p.Config.Validate(); err != nil {
 		return nil, err
 	}
-	if (p.Config.Parameters.Method == "RC20") != (p.RC20 != nil) {
+	if (p.Config.Parameters.Method == "RC20" || p.Config.Parameters.Method == "RC20_CASH" || p.Config.Parameters.Method == "RC20_POINTS") != (p.RC20 != nil) {
 		return nil, errors.New("RC20の手法と保存状態が一致しません")
 	}
 	if p.RC20 != nil {

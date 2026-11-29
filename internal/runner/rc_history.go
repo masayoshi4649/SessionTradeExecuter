@@ -30,6 +30,15 @@ type rcSessionBars struct {
 	Bars              []controller.Candle
 }
 
+// rcMethod は日経199の共通入口を使用する手法を判別します。
+//
+// 引数: method(string) は時間枠の公開名または内部IDです。
+// 返り値: bool は199_02の入口を共有する手法のとき真です。
+func rcMethod(method string) bool {
+	id, _ := config.ShortMethodID("NK225", method)
+	return id == "RC20" || id == "RC20_CASH" || id == "RC20_POINTS"
+}
+
 // rcConfigured は商品または時間帯の指定から日経199の前史が必要か調べます。
 //
 // 引数: cfg（config.Config）は当該商品の設定。
@@ -38,9 +47,9 @@ func rcConfigured(cfg config.Config) bool {
 	if ref, selected := cfg.Selected(); ref != "NK225" || selected.Product != "NK225mini" {
 		return false
 	}
-	isRC := func(method string) bool { return method == "RC20" || method == "NK225_RC20" }
+
 	for _, w := range cfg.MethodWindows() {
-		if w.Session == "Day" && isRC(w.Method) {
+		if w.Session == "Day" && rcMethod(w.Method) {
 			return true
 		}
 	}
@@ -56,7 +65,7 @@ func rcOnly(cfg config.Config, session string) bool {
 		return false
 	}
 	for _, w := range cfg.MethodWindows() {
-		if (session == "" || w.Session == session) && w.Method != "" && w.Method != "RC20" && w.Method != "NK225_RC20" {
+		if (session == "" || w.Session == session) && w.Method != "" && !rcMethod(w.Method) {
 			return false
 		}
 	}

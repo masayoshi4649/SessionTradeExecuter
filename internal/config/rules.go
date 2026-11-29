@@ -32,7 +32,7 @@ func (c *Config) loadRules() error {
 		sets := map[string]*rules.Set{}
 		for _, profile := range rules.ProfileNames() {
 			set, err := rules.LoadFor(filepath.Join(directory, rules.FileName(profile)), profile)
-			if profile == "rc20" && os.IsNotExist(err) && !c.usesRC20() {
+			if rules.IsRC20Profile(profile) && os.IsNotExist(err) && !c.usesProfile(profile) {
 				continue
 			}
 			if err != nil {
@@ -58,20 +58,21 @@ func (c *Config) loadRules() error {
 	return nil
 }
 
-// usesRC20 は実効時間帯にRC20が含まれるかを確認します。
+// usesProfile は指定した追加手法が実効時間帯で使用されるかを確認します。
 //
-// 引数: なし。受け手Configの有効な商品・時間帯を使用します。
-// 返り値: bool はRC20が選択されている場合にtrueです。旧配布のルールフォルダとの互換検査にも使います。
-func (c Config) usesRC20() bool {
+// 引数: profile(string) は対象の内部手法名です。
+// 返り値: bool は対象の手法が選択されている場合に真です。
+func (c Config) usesProfile(profile string) bool {
+	name := rules.Name(profile)
 	for _, item := range c.Instruments {
 		for _, part := range instrumentMethods(item) {
-			if NameOfMethod(Reference(item.Product), part.Method) == "NK225_RC20" {
+			if NameOfMethod(Reference(item.Product), part.Method) == name {
 				return true
 			}
 		}
 	}
 	for _, part := range c.MethodWindows() {
-		if part.Method == "RC20" || part.Method == "NK225_RC20" {
+		if NameOfMethod("NK225", part.Method) == name {
 			return true
 		}
 	}
@@ -87,15 +88,15 @@ func (c Config) RuleHash() string {
 
 // ruleHash は監査全体又は復元互換用の条件指紋を計算します。
 //
-// 引数: includeRC20(bool) は新しい条件も集約する場合にtrueです。
+// 引数: all(bool) は未使用の追加手法も監査対象に含める場合に真です。
 // 返り値: string は有効なルール一式のSHA256です。
-func (c Config) ruleHash(includeRC20 bool) string {
+func (c Config) ruleHash(all bool) string {
 	if c.RuleSets == nil {
 		return c.RuleSet.Hash()
 	}
 	values := map[string]string{}
 	for profile, set := range c.RuleSets {
-		if profile == "rc20" && !includeRC20 {
+		if !all && rules.IsRC20Profile(profile) && !c.usesProfile(profile) {
 			continue
 		}
 		values[rules.Name(profile)] = set.Hash()
@@ -156,7 +157,7 @@ func (c *Config) bindDefaultRules() error {
 	needed := map[string]bool{}
 	add := func(reference, kind, method string) {
 		profile, err := rules.SelectProfile(reference, kind, method)
-		if err == nil && (profile == "rc20" || profile == "d07" || profile == "s01" || profile == "p05" || profile == "d164_15" || profile == "p164_06" || profile == "u165_03") {
+		if err == nil && (rules.IsRC20Profile(profile) || profile == "d07" || profile == "s01" || profile == "p05" || profile == "d164_15" || profile == "p164_06" || profile == "u165_03") {
 			needed[profile] = true
 		}
 	}

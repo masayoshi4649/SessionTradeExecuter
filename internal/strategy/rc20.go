@@ -44,20 +44,26 @@ type rcNotice struct {
 // RC20Portfolio は取得待機、保護、所有建玉、初参加と再開条件をセッション単位で保存します。
 // 実建玉・未決の証券注文は共通のCoreとOrdersへ記録します。
 type RC20Portfolio struct {
-	Reservation    *rcReservation `json:",omitempty"`
-	Barrier        *rcBarrier     `json:",omitempty"`
-	Notices        [2]rcNotice
-	HoldID         string
-	Forced         string
-	LateClose      map[string]string `json:",omitempty"`
-	TemporaryClose string            `json:",omitempty"`
-	LastExit       float64
-	BlockedAt      float64
-	Armed          bool
-	Narrow         bool
-	NarrowPeak     float64
-	CloseReason    int
-	CloseAfter     float64
+	Reservation           *rcReservation `json:",omitempty"`
+	Barrier               *rcBarrier     `json:",omitempty"`
+	Notices               [2]rcNotice
+	HoldID                string
+	Forced                string
+	LateClose             map[string]string `json:",omitempty"`
+	TemporaryClose        string            `json:",omitempty"`
+	LastExit              float64
+	BlockedAt             float64
+	Armed                 bool
+	Narrow                bool
+	NarrowPeak            float64
+	CloseReason           int
+	CloseAfter            float64
+	WindowPeakYen         float64 `json:",omitempty"`
+	CashTrigger           string  `json:",omitempty"`
+	CashFloorYen          float64 `json:",omitempty"`
+	WindowPeakPoints      float64 `json:",omitempty"`
+	ProtectionFloorPoints float64 `json:",omitempty"`
+	PointsTrigger         string  `json:",omitempty"`
 }
 
 // rc20PriceExit は取引時に有効な固定利確・損切条件を同じ清算側気配で判定します。
@@ -94,6 +100,7 @@ func (p *Portfolio) rc20Mark(o Observation) {
 		return
 	}
 	// ----------------------------------------
+	previousPeak := pos.Peak
 	pos.Peak = math.Max(pos.Peak, move)
 	wasArmed := r.Armed
 	env := map[string]any{"peak": pos.Peak, "width": pos.Risk}
@@ -118,6 +125,8 @@ func (p *Portfolio) rc20Mark(o Observation) {
 	}
 	if wasArmed && move <= pos.Floor {
 		r.CloseReason, r.CloseAfter = rcProtection, o.Time+1
+	} else if p.rcTrail != nil {
+		p.markRC20Trail(o.Time, move, previousPeak)
 	}
 }
 
@@ -214,6 +223,18 @@ func (p *Portfolio) emitRC20(o Observation, action string, side int, width float
 	names := map[int]string{rcMain: "199_02 主入口", rcFallback: "199_02 初参加補完",
 		rcTake: "RC20 固定利確", rcStop: "RC20 固定損切", rcProtection: "RC20 利益保護", rcSession: "RC20 場末返済"}
 	s.Reason = names[reason]
+	var cashFloor, protectionFloorPoints float64
+	if reason == rcProtection && p.rcTrail != nil {
+		if p.RC20.CashTrigger != "" {
+			s.Reason, cashFloor = p.RC20.CashTrigger, p.RC20.CashFloorYen
+		}
+		if p.RC20.PointsTrigger != "" {
+			s.Reason, protectionFloorPoints = p.RC20.PointsTrigger, p.RC20.ProtectionFloorPoints
+		}
+		if s.Reason == rcCashWindow && p.rcTrail.windowFraction != 0.5 {
+			s.Reason = "RC20 終盤割合保護"
+		}
+	}
 	if q := p.RC20.Reservation; action == "new" && q != nil {
 		s.ValidUntil = math.Min(q.At+30, p.Session.End-960)
 		if q.ValidUntil > 0 {
@@ -221,11 +242,13 @@ func (p *Portfolio) emitRC20(o Observation, action string, side int, width float
 		}
 	}
 	evidence := struct {
-		Reservation *rcReservation  `json:"reservation,omitempty"`
-		Market      json.RawMessage `json:"market"`
-		Notices     [2]rcNotice     `json:"last_main_signals"`
-		Floor       float64         `json:"floor_points"`
-	}{p.RC20.Reservation, s.Evidence, p.RC20.Notices, p.Core.Position.Floor}
+		Reservation           *rcReservation  `json:"reservation,omitempty"`
+		Market                json.RawMessage `json:"market"`
+		Notices               [2]rcNotice     `json:"last_main_signals"`
+		Floor                 float64         `json:"floor_points"`
+		CashFloor             float64         `json:"cash_floor_yen,omitempty"`
+		ProtectionFloorPoints float64         `json:"protection_floor_points,omitempty"`
+	}{p.RC20.Reservation, s.Evidence, p.RC20.Notices, p.Core.Position.Floor, cashFloor, protectionFloorPoints}
 	s.Evidence, _ = json.Marshal(evidence)
 	if action == "close" {
 		s.Targets = []LotTarget{{ID: p.RC20.HoldID, Quantity: 1}}
@@ -277,6 +300,8 @@ func (p *Portfolio) fillRC20(f Fill, order *orderState) error {
 		r.HoldID, r.LastExit, r.Armed, r.Narrow, r.NarrowPeak = "", f.Time, false, false, 0
 		r.TemporaryClose = ""
 		r.CloseReason, r.CloseAfter = 0, 0
+		r.WindowPeakYen, r.CashFloorYen, r.CashTrigger = 0, 0, ""
+		r.WindowPeakPoints, r.ProtectionFloorPoints, r.PointsTrigger = 0, 0, ""
 		if s.ReasonCode != rcProtection {
 			r.Barrier = nil
 		}
@@ -357,6 +382,12 @@ func (p *Portfolio) restoreRC20() error {
 	if pos.Quantity == 1 && (absRC20Side(pos.Side) != 1 || pos.Risk <= 0 || pos.Average <= 0 || !p.CoreEntered) {
 		return errors.New("RC20の保存建玉の売買側・幅・建値が不正です")
 	}
+	if !validRC20TrailState(r.WindowPeakYen, r.CashFloorYen, r.CashTrigger, rcCashTrail,
+		p.rcTrail != nil && !p.rcTrail.inPoints && pos.Quantity == 1) ||
+		!validRC20TrailState(r.WindowPeakPoints, r.ProtectionFloorPoints, r.PointsTrigger, rcPointTrail,
+			p.rcTrail != nil && p.rcTrail.inPoints && pos.Quantity == 1) {
+		return errors.New("RC20の保存された終盤最高値、保護床又はその単位が不正です")
+	}
 	if q := r.Reservation; q != nil && (absRC20Side(q.Side) != 1 || q.Width <= 0 ||
 		(q.Reason != rcMain && q.Reason != rcFallback) || pos.Quantity != 0 || r.Barrier != nil || p.Core.Pending != "") {
 		return errors.New("RC20の保存新規予約が不整合です")
@@ -377,4 +408,17 @@ func (p *Portfolio) restoreRC20() error {
 		}
 	}
 	return nil
+}
+
+// validRC20TrailState は保存された保護状態の単位、金額又は値幅、発動理由を検査します。
+//
+// 引数: windowPeak・floor(float64) は窓内最高値と接触した床、reason・trail(string) は発動理由と認める終日理由、
+// enabled(bool) はこの単位の手法が実際に保有中かを示します。
+// 返り値: bool は状態をこの建玉に復元できる場合に真です。
+func validRC20TrailState(windowPeak, floor float64, reason, trail string, enabled bool) bool {
+	if !enabled {
+		return windowPeak == 0 && floor == 0 && reason == ""
+	}
+	return finite(windowPeak) && finite(floor) && windowPeak >= 0 && floor >= 0 &&
+		(reason == "" || reason == trail || reason == rcCashWindow) && (reason == "") == (floor == 0)
 }

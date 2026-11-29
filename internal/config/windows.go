@@ -113,7 +113,7 @@ func (c Config) ValidateMethodWindows() error {
 		profile, err := rules.SelectProfile(reference, window.Session, window.Method)
 		if err != nil {
 			// 旧形式の未知手法は従来どおり戦略生成で拒否します。
-			if id, _ := ShortMethodID(reference, window.Method); id == "RC20" {
+			if id, _ := ShortMethodID(reference, window.Method); id == "RC20" || id == "RC20_CASH" || id == "RC20_POINTS" {
 				return err
 			}
 			continue

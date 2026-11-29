@@ -479,7 +479,7 @@ func (c Config) Signature() string {
 	digest := sha256.Sum256(raw)
 	legacy := hex.EncodeToString(digest[:])
 	if c.RuleSets != nil {
-		digest = sha256.Sum256([]byte(legacy + "/expr-profiles-v1/" + c.ruleHash(c.usesRC20())))
+		digest = sha256.Sum256([]byte(legacy + "/expr-profiles-v1/" + c.ruleHash(false)))
 		legacy = hex.EncodeToString(digest[:])
 	} else if c.RuleSet != nil {
 		digest = sha256.Sum256([]byte(legacy + "/expr-v1/" + c.RuleSet.Hash()))
