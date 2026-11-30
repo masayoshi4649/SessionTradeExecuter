@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/config"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/e01"
 )
 
@@ -137,7 +138,7 @@ func DefaultParameters(reference, kind string) Parameters {
 //
 // 引数: なし。返り値: error は矛盾した設定、正常なら nil です。
 func (c Config) Validate() error {
-	if (c.Reference != "TOPIX" && c.Reference != "NK225") || c.Product == "" || c.CoreQuantity < 1 || c.ExtraMaxQuantity < 1 || c.Cap < c.CoreQuantity || c.Cap < c.ExtraMaxQuantity || c.LargeTick <= 0 || c.PointValue <= 0 || !finite(c.LargeTick) || !finite(c.PointValue) {
+	if c.Reference == "" || config.Reference(c.Product) != c.Reference || c.CoreQuantity < 1 || c.ExtraMaxQuantity < 1 || c.Cap < c.CoreQuantity || c.Cap < c.ExtraMaxQuantity || c.LargeTick <= 0 || c.PointValue <= 0 || !finite(c.LargeTick) || !finite(c.PointValue) {
 		return errors.New("参照市場・商品・枚数上限・規格が不正です")
 	}
 	if _, err := json.Marshal(c.Parameters); err != nil {

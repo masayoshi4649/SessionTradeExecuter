@@ -374,9 +374,7 @@ func (p *Portfolio) FlattenTemporary(at float64, reason string) []Signal {
 // 引数: なし。返り値: error は不正な口座・予約・台帳との不一致です。
 func (p *Portfolio) restoreRC20() error {
 	r, pos := p.RC20, p.Core.Position
-	if r == nil || p.Config.Reference != "NK225" || p.Config.Product != "NK225mini" || p.Config.Cap != 1 ||
-		p.Session.Kind != "Day" || pos.Quantity < 0 ||
-		pos.Quantity > 1 || (pos.Quantity == 1) != (r.HoldID != "") || p.Extra.Position.Quantity != 0 {
+	if r == nil || pos.Quantity < 0 || pos.Quantity > 1 || (pos.Quantity == 1) != (r.HoldID != "") || p.Extra.Position.Quantity != 0 {
 		return errors.New("RC20の保存口座と一枚枠が不一致です")
 	}
 	if pos.Quantity == 1 && (absRC20Side(pos.Side) != 1 || pos.Risk <= 0 || pos.Average <= 0 || !p.CoreEntered) {

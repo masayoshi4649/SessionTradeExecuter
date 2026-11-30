@@ -17,7 +17,7 @@ func rc20Specs() []Spec {
 	}
 }
 
-// rc20CashSpecs は日経mini一枚の円建て評価に用いる往復費用と利益保護の閾値を返します。
+// rc20CashSpecs は日経225系の発注商品1枚を円換算して評価する往復費用と利益保護の閾値を返します。
 //
 // 引数: なし。返り値: []Spec は元のRC20に加える設定です。
 func rc20CashSpecs() []Spec {
@@ -50,15 +50,4 @@ func rc20PointSpecs() []Spec {
 // 返り値: bool はRC20のいずれかの出口を選んだ場合に真です。
 func IsRC20Profile(profile string) bool {
 	return profile == "rc20" || profile == "rc20_cash" || profile == "rc20_points"
-}
-
-// ExecutionProduct は固定枚数・商品単位で校正した手法の発注商品を返します。
-//
-// 引数: profile(string) はルールの内部IDです。
-// 返り値: string は限定した商品名、空なら同じ参照銘柄の既存商品を共用できます。
-func ExecutionProduct(profile string) string {
-	if IsRC20Profile(profile) {
-		return "NK225mini"
-	}
-	return ""
 }

@@ -602,7 +602,7 @@ async function saveGlobal(event) {
 }
 
 /**
- * 手法候補を昼夜別に表示し、未対応の候補は選択不可にします。
+ * 同じ参照銘柄の商品には共通の手法候補を昼夜別に表示し、未対応の候補は選択不可にします。
  * @param {HTMLSelectElement} select - 候補を表示する選択欄。
  * @param {string} phase - 日中ならday、夜間ならnight。
  * @param {string} current - 保存済みの手法名。
@@ -612,7 +612,7 @@ async function saveGlobal(event) {
 function populateRules(select, phase, current, product) {
   select.replaceChildren();
   const reference = product.startsWith("NK225") ? "NK225" : "TOPIX";
-  const choices = rules.filter(rule => rule.reference === reference && (!rule.product || rule.product === product) && (rule[phase] === true || rule.supported === false));
+  const choices = rules.filter(rule => rule.reference === reference && (rule[phase] === true || rule.supported === false));
   for (const rule of choices) {
     const option = element("option", "", rule.name + (rule.supported === false ? "（未対応）" : ""));
     option.value = rule.name;
@@ -771,7 +771,7 @@ function openProduct(product, opener) {
   byId("product-quantity").value = current.max_per_side;
   byId("product-windows").replaceChildren();
   for (const window of productEditor.baselineWindows) appendWindowRow(window);
-  byId("product-rules-note").textContent = rulesLoaded ? "登録された手法名から選択できます。未対応の手法は選択できません。" : "手法候補を取得できないため、現在は保存できません。閉じてからもう一度お試しください。";
+  byId("product-rules-note").textContent = rulesLoaded ? "同じ指数の商品では、日中・夜間それぞれで同じ手法を選べます。" : "手法候補を取得できないため、現在は保存できません。閉じてからもう一度お試しください。";
   byId("product-error").hidden = true;
   updateProductStatus();
   byId("product-dialog").showModal();

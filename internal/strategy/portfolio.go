@@ -79,8 +79,8 @@ func New(cfg Config, session Session) (*Portfolio, error) {
 	p.Core = legState{Position: Position{Owner: "core"}, CloseTarget: -1, PaperCampaign: -1}
 	p.Extra = legState{Position: Position{Owner: "extra"}, CloseTarget: -1, PaperCampaign: -1}
 	if cfg.Parameters.Method == "RC20" || cfg.Parameters.Method == "RC20_CASH" || cfg.Parameters.Method == "RC20_POINTS" {
-		if cfg.Reference != "NK225" || cfg.Product != "NK225mini" || session.Kind != "Day" || cfg.Cap != 1 {
-			return nil, errors.New("RC20は日経225miniの日中・1枚専用です")
+		if cfg.Reference != "NK225" || session.Kind != "Day" {
+			return nil, errors.New("RC20は日経225系の日中専用です")
 		}
 		p.RC20 = &RC20Portfolio{}
 		return p, p.bindRules()
@@ -566,8 +566,7 @@ func Restore(data []byte) (*Portfolio, error) {
 		return nil, errors.New("RC20の手法と保存状態が一致しません")
 	}
 	if p.RC20 != nil {
-		if p.Config.Reference != "NK225" || p.Config.Product != "NK225mini" || p.Session.Kind != "Day" ||
-			p.Config.Cap != 1 || p.Research != nil || p.Selected != nil || p.P05 != nil || p.S01 != nil || p.Paper != nil {
+		if p.Research != nil || p.Selected != nil || p.P05 != nil || p.S01 != nil || p.Paper != nil {
 			return nil, errors.New("RC20の保存口座の構成が不正です")
 		}
 		if err := p.bindRules(); err != nil {

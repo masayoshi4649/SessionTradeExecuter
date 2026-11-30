@@ -44,7 +44,7 @@ func rcMethod(method string) bool {
 // 引数: cfg（config.Config）は当該商品の設定。
 // 返り値: bool は日中にRC20を選ぶ枠がある場合に真です。
 func rcConfigured(cfg config.Config) bool {
-	if ref, selected := cfg.Selected(); ref != "NK225" || selected.Product != "NK225mini" {
+	if ref, _ := cfg.Selected(); ref != "NK225" {
 		return false
 	}
 
@@ -94,6 +94,14 @@ func saveRCBars(cfg config.Config, s rcSessionBars, asOf time.Time) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	// 日経3商品で同じ確定足を保存するため、読み込みから併合・置換までを排他します。
+	lock, err := acquireFileLock(dir, true, true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	// ----------------------------------------
 	file := filepath.Join(dir, s.Session+".json")
 	var previous rcSessionBars
 	data, err := os.ReadFile(file)
@@ -293,6 +301,53 @@ func rcSessionTimes(id string) (time.Time, time.Time, bool) {
 	return time.Time{}, time.Time{}, false
 }
 
+// loadLocalRCBars は完結済みの場の保存足を読み、同じラージの履歴へ併合します。
+//
+// 引数: local(string)は確定足保存先、before(time.Time)は当場の開始、sessions(map[string]rcSessionBars)は併合先です。
+// 返り値: errorは読込、場名の検査又は併合の失敗です。
+func loadLocalRCBars(local string, before time.Time, sessions map[string]rcSessionBars) error {
+	if _, err := os.Stat(local); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	lock, err := acquireFileLock(local, false, true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	// ----------------------------------------
+	files, err := filepath.Glob(filepath.Join(local, "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		id := strings.TrimSuffix(filepath.Base(file), ".json")
+		start, end, ok := rcSessionTimes(id)
+		if !ok || end.After(before) {
+			continue
+		}
+		data, e := os.ReadFile(file)
+		if e != nil {
+			return e
+		}
+		var s rcSessionBars
+		if e = json.Unmarshal(data, &s); e != nil {
+			return e
+		}
+		if s.Session != id || !s.Start.Equal(start) || !s.End.Equal(end) || s.Contract == "" {
+			return fmt.Errorf("%sの保存足と場名が一致しません", file)
+		}
+		sessions[id], e = mergeRCBars(sessions[id], s, end)
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
 // prepareRCEntry は同限月の完結済みの場だけを昇順に渡し、その後に当日の足を受け付けます。
 //
 // 引数: cfg（config.Config）は前史の場所、p（schedule.Plan）は当場、symbol（string）はラージの銘柄コード。
@@ -312,32 +367,10 @@ func prepareRCEntry(cfg config.Config, p schedule.Plan, symbol string) (*rcsigna
 		}
 	}
 	local := cfg.Path(filepath.Join(cfg.Runtime.DataDirectory, "確定足", "NK225"))
-	files, err := filepath.Glob(filepath.Join(local, "*.json"))
-	if err != nil {
+	if err = loadLocalRCBars(local, p.Start, sessions); err != nil {
 		return nil, err
 	}
-	for _, file := range files {
-		id := strings.TrimSuffix(filepath.Base(file), ".json")
-		start, end, ok := rcSessionTimes(id)
-		if !ok || end.After(p.Start) {
-			continue
-		}
-		data, e := os.ReadFile(file)
-		if e != nil {
-			return nil, e
-		}
-		var s rcSessionBars
-		if e = json.Unmarshal(data, &s); e != nil {
-			return nil, e
-		}
-		if s.Session != id || !s.Start.Equal(start) || !s.End.Equal(end) || s.Contract == "" {
-			return nil, fmt.Errorf("%sの保存足と場名が一致しません", file)
-		}
-		sessions[id], e = mergeRCBars(sessions[id], s, end)
-		if e != nil {
-			return nil, e
-		}
-	}
+
 	// ----------------------------------------
 	if cfg.Runtime.RC20HistoryDirectory != "" {
 		dir := cfg.Path(cfg.Runtime.RC20HistoryDirectory)

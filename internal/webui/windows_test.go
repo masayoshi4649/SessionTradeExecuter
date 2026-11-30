@@ -4,11 +4,56 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/config"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/runner"
 )
+
+// TestRC20PointsRESTPersistence は日経225の3商品で同じ日中手法と個別の枚数上限を保存・復元します。
+//
+// 引数: t(*testing.T) は試験の報告先です。返り値: なし。
+func TestRC20PointsRESTPersistence(t *testing.T) {
+	m, _ := controlledManager(t)
+	handler, err := NewHandler(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := apiRequest(t, handler, http.MethodGet, "/api/state", "", nil)
+	var state State
+	if err := json.Unmarshal(res.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+
+	// ----------------------------------------
+	windows := []config.MethodWindow{{ID: "day", Session: "Day", Start: "SESSION_START", End: "SESSION_END", Method: "NK225_RC20_POINTS"}}
+	limits := map[string]int{"NK225": 2, "NK225mini": 1, "NK225micro": 20}
+	for product, limit := range limits {
+		body := map[string]any{"revision": m.State().SettingsRevision, "max_per_side": limit, "windows": windows}
+		res := apiRequest(t, handler, http.MethodPut, "/api/products/"+product+"/settings", state.CSRFToken, body)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%sの日中手法の保存に失敗しました: %d %s", product, res.Code, res.Body.String())
+		}
+	}
+
+	// ----------------------------------------
+	loaded, err := config.Load(m.cfg.Path("conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range loaded.Instruments {
+		if limit, ok := limits[item.Product]; ok {
+			if !slices.Equal(item.Windows, windows) || item.MaxPerSide != limit || config.ModeOf(item, loaded.Trading.DryRun) != "off" {
+				t.Fatal("保存した日中手法・上限・モードを復元できません", item)
+			}
+			delete(limits, item.Product)
+		}
+	}
+	if len(limits) != 0 {
+		t.Fatal("日経225の商品設定を復元できません", limits)
+	}
+}
 
 // TestWindowRESTPersistenceAndRunningRejection は時間帯保存と旧画面・稼働中変更の拒否を実通信なしで確認します。
 //

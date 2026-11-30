@@ -19,20 +19,21 @@ type processLock struct {
 // 引数: directory string。保存先。
 // 返り値: *processLock と error。プロセス終了時にはOSが解放します。
 func acquireLock(directory string) (*processLock, error) {
-	return acquireFileLock(directory, true)
+	return acquireFileLock(directory, true, false)
 }
 
 // acquireSharedLock は旧版の排他ロックと競合し、新版同士は共存するロックを取得します。
 //
 // 引数: directory string はモード別の保存先です。返り値: *processLock、error。
 func acquireSharedLock(directory string) (*processLock, error) {
-	return acquireFileLock(directory, false)
+	return acquireFileLock(directory, false, false)
 }
 
-// acquireFileLock はWindowsのファイルロックを非待機で取得します。
+// acquireFileLock はWindowsのファイルロックを指定の待機方法で取得します。
 //
-// 引数: directory string、exclusive bool。返り値: *processLock、error。
-func acquireFileLock(directory string, exclusive bool) (*processLock, error) {
+// 引数: directory(string)は保存先、exclusive・wait(bool)は排他指定と他の書込み完了を待つ指定です。
+// 返り値: *processLockは取得したロック、errorは作成又はロック取得の失敗です。
+func acquireFileLock(directory string, exclusive, wait bool) (*processLock, error) {
 	if err := os.MkdirAll(directory, 0755); err != nil {
 		return nil, err
 	}
@@ -41,7 +42,10 @@ func acquireFileLock(directory string, exclusive bool) (*processLock, error) {
 		return nil, err
 	}
 	l := &processLock{file: f}
-	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	var flags uint32
+	if !wait {
+		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
+	}
 	if exclusive {
 		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
 	}

@@ -8,12 +8,12 @@ import (
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
 )
 
-// TestRC20ProductAndSession は実商品と時間帯の制約を、暗黙・明示のどちらでも検査します。
+// TestRC20ProductAndSession は日経3商品の日中だけでRC20を設定できることを旧形式と明示枠で検査します。
 //
 // 引数: t(*testing.T) は試験の報告先です。返り値: なし。
 func TestRC20ProductAndSession(t *testing.T) {
 	for method, count := range map[string]int{"RC20": 6, "RC20_CASH": 11, "RC20_POINTS": 11} {
-		for _, product := range []string{"NK225mini", "NK225", "NK225micro", "TOPIXmini"} {
+		for _, product := range []string{"NK225", "NK225mini", "NK225micro", "TOPIX", "TOPIXmini"} {
 			for _, phase := range []string{"Day", "Night"} {
 				for _, explicit := range []bool{false, true} {
 					cfg := Defaults()
@@ -27,9 +27,9 @@ func TestRC20ProductAndSession(t *testing.T) {
 						cfg.Methods.Night = method
 					}
 					err := cfg.Validate()
-					want := product == "NK225mini" && phase == "Day"
+					want := Reference(product) == "NK225" && phase == "Day"
 					if (err == nil) != want {
-						t.Fatalf("商品=%s、時間帯=%s、明示枠=%v、結果=%v", product, phase, explicit, err)
+						t.Fatalf("手法=%s、商品=%s、時間帯=%s、明示枠=%v、結果=%v", method, product, phase, explicit, err)
 					}
 					if want && len(cfg.RuleExpressionsForMethod("NK225", phase, method)) != count {
 						t.Fatalf("%sの出口設定%d式を読めません", method, count)
