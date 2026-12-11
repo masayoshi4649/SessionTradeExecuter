@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/config"
@@ -105,12 +106,17 @@ func TestSettingsRESTPersistenceAndIndependentModes(t *testing.T) {
 	if catalog.Code != 200 || json.Unmarshal(catalog.Body.Bytes(), &choiceList) != nil || len(choiceList.Rules) != len(rules.ProfileNames()) {
 		t.Fatal("実ファイルからのルール候補取得失敗", catalog.Body.String())
 	}
-	p05Found, s01Found := false, false
+	p05Found, s01Found, night553Found := false, false, false
 	rc20Found := map[string]bool{}
 	selectedFound := map[string]bool{}
 	for _, choice := range choiceList.Rules {
 		switch choice.Name {
-		case "NK225_RC20", "NK225_RC20_CASH", "NK225_RC20_POINTS":
+		case rules.Night553Method:
+			night553Found = true
+			if !choice.Supported || choice.Day || !choice.Night || !slices.Equal(choice.Products, []string{"NK225", "NK225mini", "NK225micro", "TOPIX", "TOPIXmini"}) {
+				t.Fatal("553を全5商品の夜間に選択できません", choice)
+			}
+		case "NK225_RC20", "NK225_RC20_CASH", "NK225_RC20_POINTS", "NK225_RC20_POINTS_OPPOSITE", "NK225_RC20_POINTS_REENTRY":
 			rc20Found[choice.Name] = true
 			if !choice.Supported || choice.Reference != "NK225" || !choice.Day || choice.Night {
 				t.Fatal("RC20系が日経225の日中候補に登録されていません", choice)
@@ -135,18 +141,18 @@ func TestSettingsRESTPersistenceAndIndependentModes(t *testing.T) {
 			}
 		}
 	}
-	if !p05Found || !s01Found || len(rc20Found) != 3 || len(selectedFound) != 3 {
+	if !p05Found || !s01Found || !night553Found || len(rc20Found) != 5 || len(selectedFound) != 3 {
 		t.Fatal("配布した手法をRESTの候補から取得できません")
 	}
 
 	// ----------------------------------------
-	options := map[string]any{"revision": settings.Revision, "max_per_side": 11, "day": "NK225_S01", "night": "NK225_PG04"}
+	options := map[string]any{"revision": settings.Revision, "max_per_side": 11, "day": "NK225_S01", "night": rules.Night553Method}
 	res := apiRequest(t, handler, http.MethodPut, "/api/products/NK225mini/settings", token, options)
 	if res.Code != 200 {
 		t.Fatal("商品設定保存失敗", res.Code, res.Body.String())
 	}
 	loaded, err := config.Load(filepath.Dir(base))
-	if err != nil || loaded.Instruments[1].MaxPerSide != 11 || loaded.Instruments[1].Day != "NK225_S01" || loaded.Instruments[1].Night != "NK225_PG04" {
+	if err != nil || loaded.Instruments[1].MaxPerSide != 11 || loaded.Instruments[1].Day != "NK225_S01" || loaded.Instruments[1].Night != rules.Night553Method {
 		t.Fatal("商品設定がconfに保存されていません", err)
 	}
 	if stale := apiRequest(t, handler, http.MethodPut, "/api/products/NK225mini/settings", token, options); stale.Code != 409 {

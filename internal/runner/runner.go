@@ -68,6 +68,20 @@ type marketRuntime struct {
 	MethodSlotsPlan  string
 }
 
+// ManualCloseStopError は所有建玉の口座残数が減少したときに、画面から手動解除できる停止を示します。
+type ManualCloseStopError struct {
+	Token   string // 停止した運転の名前空間です。
+	Message string // 市場名と建玉ごとの残数を含む停止理由です。
+}
+
+// Error は手動解除の対象となった建玉の照合結果を返します。
+//
+// 引数: なし。
+// 返り値: string は該当運転の停止理由です。
+func (e *ManualCloseStopError) Error() string {
+	return e.Message
+}
+
 type quote struct {
 	Board    controller.Board
 	Received time.Time
@@ -75,6 +89,11 @@ type quote struct {
 }
 
 type app struct {
+	night                            *nightStream
+	nightLedger                      *nightLedger
+	nightTracked                     bool
+	nightOrder                       string
+	nightNotices                     []nightNotice
 	cfg                              config.Config
 	references                       []string
 	client, history                  *controller.Client
@@ -169,30 +188,12 @@ func runControlled(parent context.Context, cfg config.Config, control *Control, 
 	base := filepath.Join(cfg.Path(cfg.Runtime.DataDirectory), mode(cfg.Trading.DryRun))
 	data := filepath.Join(base, cfg.InstanceID())
 	logs := cfg.Path(cfg.Runtime.LogDirectory)
-	legacyLock, err := acquireSharedLock(base)
-	if err != nil {
-		return fmt.Errorf("旧版運転または移行処理との同時起動はできません: %w", err)
-	}
-	defer legacyLock.Close()
-	productLock, err := acquireProductLock(cfg)
-	if err != nil {
+	var locks ledgerLocks
+	defer locks.close()
+	if err := locks.acquire(cfg, base, data); err != nil {
 		return err
 	}
-	defer productLock.Close()
-	if err := os.MkdirAll(data, 0700); err != nil {
-		return err
-	}
-	lock, err := acquireLock(data)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	logLock, err := acquireReportOwnerLock(cfg)
-	if err != nil {
-		return err
-	}
-	defer logLock.Close()
-	if _, err = os.Stat(filepath.Join(data, selected.Product+".sqlite")); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(data, selected.Product+".sqlite")); errors.Is(err, os.ErrNotExist) {
 		if _, oldErr := os.Stat(filepath.Join(base, selected.Product+".sqlite")); oldErr == nil {
 			return errors.New("旧版の取引状態があります。旧版を停止し、confのstartup.action=migrate_legacyとstartup.legacy_confを設定して移行してください。既存の所有建玉を無視して新規運転しません")
 		} else if !errors.Is(oldErr, os.ErrNotExist) {
@@ -200,14 +201,6 @@ func runControlled(parent context.Context, cfg config.Config, control *Control, 
 		}
 	} else if err != nil {
 		return err
-	}
-	// 移行元の旧版も止めるため、注文台帳の復旧更新より先に共有ロックを確保します。
-	migratedLock, err := acquireMigratedLegacyLock(filepath.Join(data, selected.Product+".sqlite"), base)
-	if err != nil {
-		return err
-	}
-	if migratedLock != nil {
-		defer migratedLock.Close()
 	}
 	client, err := controller.New(cfg.Controller.BaseURL, duration(cfg.Controller.RequestTimeoutSeconds))
 	if err != nil {
@@ -226,6 +219,13 @@ func runControlled(parent context.Context, cfg config.Config, control *Control, 
 	a := &app{cfg: cfg, references: feedReferences(cfg), client: client, history: history, store: store, control: control, publish: publish,
 		markets: map[string]*marketRuntime{}, registrations: map[string]controller.Future{},
 		symbols: map[string]string{}, quotes: map[string]quote{}, lastSource: map[string]float64{}, lastHandled: map[string]time.Time{}, lastMessage: map[string]time.Time{}, started: time.Now()}
+	if nightConfigured(cfg) {
+		a.nightLedger, err = openNightLedger(base)
+		if err != nil {
+			return err
+		}
+		defer a.nightLedger.db.Close()
+	}
 	defer func() {
 		for _, m := range a.markets {
 			_ = m.Manager.Close()
@@ -449,7 +449,12 @@ func (a *app) handle(ctx context.Context, e feedEvent) error {
 						if saveErr := a.checkpoint(m); saveErr != nil {
 							return saveErr
 						}
-						return fmt.Errorf("%s 口座と所有台帳の不一致が継続しました。数量を推測で変更せず停止します: %s", m.Reference, m.OwnershipProblem)
+						message := fmt.Sprintf("%s 口座と所有台帳の不一致が継続しました。数量を推測で変更せず停止します: %s", m.Reference, m.OwnershipProblem)
+						var reduction *execution.OwnedQuantityDecreaseError
+						if errors.As(err, &reduction) {
+							return &ManualCloseStopError{Token: m.Saved.Namespace, Message: message}
+						}
+						return errors.New(message)
 					}
 				} else {
 					m.OwnershipSince = time.Time{}
@@ -459,10 +464,10 @@ func (a *app) handle(ctx context.Context, e feedEvent) error {
 		}
 	case "足":
 		a.bundle = e.Candles
-		if a.preparing && rcConfigured(a.cfg) {
+		if a.preparing && (rcConfigured(a.cfg) || nightConfigured(a.cfg)) {
 			a.prepareBuffer = append(a.prepareBuffer, bufferedInput{Event: e})
 		}
-		if rcConfigured(a.cfg) {
+		if rcConfigured(a.cfg) || nightConfigured(a.cfg) {
 			five := e.Candles.Five["NK225"]
 			symbol := a.registrations["NK225"].Symbol
 			var latest time.Time
@@ -622,6 +627,9 @@ func (a *app) activate(p *prepared) error {
 			return err
 		}
 	}
+	if err := a.bindNight(p); err != nil {
+		return err
+	}
 	a.features = p.Features
 	a.plan = p.Plan
 	a.generation = p.Generation
@@ -659,6 +667,12 @@ func (a *app) activate(p *prepared) error {
 //
 // 引数: b(candleBundle)、at(time.Time)。返り値: errorは未来足・改訂足です。
 func (a *app) addCandles(b candleBundle, at time.Time) error {
+	if a.night != nil {
+		a.night.candles(b, at, false)
+		if err := a.drainLiveNight(at); err != nil {
+			return err
+		}
+	}
 	if a.features.RCEntry != nil {
 		rcCandleBatch(a.features.RCEntry, 1, b.One["NK225"], at, false)
 		rcCandleBatch(a.features.RCEntry, 5, b.Five["NK225"], at, false)
@@ -718,6 +732,10 @@ func (a *app) onBoard(ctx context.Context, e feedEvent) error {
 		a.inputCounts = map[string]uint64{}
 	}
 	a.inputCounts[code]++
+	// ラージを発注する場合は下の参照処理でこの板を観測してから発注する。
+	if m := a.markets[config.Reference(code)]; uses553(m) && code != m.Reference && code == m.Portfolio.Config.Product && len(m.Saved.Queue) > 0 {
+		return a.dispatch(ctx, m, e.At)
+	}
 	if a.preparing && (code == "TOPIX" || code == "NK225") {
 		a.prepareBuffer = append(a.prepareBuffer, bufferedInput{Event: e, InputID: id})
 	}
@@ -755,12 +773,22 @@ func (a *app) processReference(ctx context.Context, e feedEvent, id int64) error
 		return nil
 	}
 	t := seconds(clock)
-	if e.Board.CurrentPrice <= 0 || math.IsNaN(e.Board.CurrentPrice) || math.IsInf(e.Board.CurrentPrice, 0) {
-		a.ignoreReference(code, "現在価格が不正")
-		return nil
-	}
 	if t < a.lastSource[code] {
 		a.ignoreReference(code, "価格時計が逆行")
+		return nil
+	}
+	if a.night != nil && !clock.Before(a.cutoff.Truncate(time.Second)) {
+		if err := a.night.book(code, e.Board, clock, id); err != nil {
+			return err
+		}
+		if clock.Unix() < a.night.next && (a.nightTracked || code == "TOPIX") {
+			if err := a.lateNightQuote(code, e.Board, clock, id); err != nil {
+				return err
+			}
+		}
+	}
+	if e.Board.CurrentPrice <= 0 || math.IsNaN(e.Board.CurrentPrice) || math.IsInf(e.Board.CurrentPrice, 0) {
+		a.ignoreReference(code, "現在価格が不正")
 		return nil
 	}
 	o, err := a.features.OnBoard(referenceBoard(code, t, seconds(e.At), e.Board))
@@ -944,7 +972,11 @@ func (a *app) applyFills(m *marketRuntime) error {
 		for _, target := range f.Closed {
 			closed = append(closed, strategy.LotTarget{ID: target.HoldID, Quantity: target.Quantity})
 		}
-		if err := m.Portfolio.OnFill(strategy.Fill{SignalID: f.IntentID, ExecutionID: f.ID, Quantity: f.Quantity, Price: f.Price, Time: seconds(f.At), Fee: f.Fee, HoldID: f.HoldID, Closed: closed}); err != nil {
+		fill := strategy.Fill{SignalID: f.IntentID, ExecutionID: f.ID, Quantity: f.Quantity, Price: f.Price, Time: seconds(f.At), Fee: f.Fee, HoldID: f.HoldID, Closed: closed}
+		if err := m.Portfolio.OnFill(fill); err != nil {
+			return err
+		}
+		if err := a.nightFill(m, fill); err != nil {
 			return err
 		}
 		recordSnapshotFill(m, f)
@@ -998,6 +1030,9 @@ func (a *app) applyFills(m *marketRuntime) error {
 //
 // 引数: m(*marketRuntime)。返り値: errorは保存失敗です。
 func (a *app) checkpoint(m *marketRuntime) error {
+	if err := a.nightCancellation(m); err != nil {
+		return err
+	}
 	if m.Saved.Signature == a.cfg.Signature() {
 		methods := resolvedMethods(a.cfg)
 		if m.Saved.Methods != nil && *m.Saved.Methods != methods {
@@ -1059,7 +1094,7 @@ func (a *app) dispatch(ctx context.Context, m *marketRuntime, now time.Time) err
 	s := item.Signal
 	quiet := a.quiet(m, now)
 	if s.Action == "new" && (a.stopping || !a.entriesEnabled() || a.slotBlockReason(m, now) != "" || entryExpired(m, s, now) || quiet && quietOwner(m, s.Owner) ||
-		now.Sub(item.Created) > duration(a.cfg.Runtime.EntryOrderTimeoutSeconds)) {
+		newQueueExpired(m, item, now, a.cfg.Runtime.EntryOrderTimeoutSeconds)) {
 		if err := m.Portfolio.OnOrderRejected(s.ID); err != nil {
 			return err
 		}
@@ -1079,6 +1114,12 @@ func (a *app) dispatch(ctx context.Context, m *marketRuntime, now time.Time) err
 	product := a.cfg.Markets[m.Reference].Product
 	q, fresh := a.validQuote(product, now)
 	fresh = fresh && q.Board.Symbol == m.Saved.Contract.Symbol
+	if uses553(m) && (s.Action == "new" || s.ReasonCode == 553 && a.cfg.Trading.DryRun) {
+		at, err := time.Parse(time.RFC3339Nano, q.Board.CurrentPriceTime)
+		if err != nil || at.Unix() <= int64(s.Time) {
+			return nil
+		}
+	}
 	price := q.Board.Sell1.Price
 	if s.Side < 0 {
 		price = q.Board.Buy1.Price
@@ -1131,7 +1172,7 @@ func (a *app) dispatch(ctx context.Context, m *marketRuntime, now time.Time) err
 		checkedAt := a.submissionTime(now)
 		if a.stopping || !a.entriesEnabled() || a.slotBlockReason(m, checkedAt) != "" ||
 			entryExpired(m, s, checkedAt) ||
-			checkedAt.Sub(item.Created) > duration(a.cfg.Runtime.EntryOrderTimeoutSeconds) ||
+			newQueueExpired(m, item, checkedAt, a.cfg.Runtime.EntryOrderTimeoutSeconds) ||
 			a.quiet(m, checkedAt) && quietOwner(m, s.Owner) {
 			release()
 			if err := m.Portfolio.OnOrderRejected(s.ID); err != nil {
@@ -1225,6 +1266,11 @@ func (a *app) tick(ctx context.Context, now time.Time) error {
 	defer a.finalizeSessionReports(now)
 	if a.detaching() {
 		return a.tickDetach(ctx, now)
+	}
+	if a.night != nil {
+		if err := a.drainLiveNight(now); err != nil {
+			return err
+		}
 	}
 	pauseSequence := uint64(0)
 	if a.control != nil {

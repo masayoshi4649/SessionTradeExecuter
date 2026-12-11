@@ -14,6 +14,7 @@ SessionTradeExecuterは、先物5商品のOFF・DryRun・ON、手法と時間帯
 # 設定と配布
 
 - CLI引数は使用せず、実行ファイル隣の `conf/*.toml` を読みます。画面保存は `conf/web-ui.toml`、実条件式は `conf/rules` です。
+- 手法の対応商品・既定設定は指数の系統ごとに反映します。日経225系はラージ・mini・micro、TOPIX系はラージ・ミニが対象です。発注と損益計算には選択した商品の気配・倍率・手数料を使います。
 - 既存の実設定・改変ルール・台帳・ログは保持します。配布ではひな形を更新し、不足する実ルールだけを追加します。
 - Go 1.24以降、配布時は `CGO_ENABLED=0`。MinGW・Cコンパイラを導入する前提を追加しません。
 - 配布生成はルートで `go run ./cmd/build-dist`。出力は `dist/{windows|linux}-amd64/SessionTradeExecuter/session-trade-executer[.exe]` です。

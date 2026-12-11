@@ -12,15 +12,16 @@ import (
 
 // RuleChoice は実ファイルから得た手法候補と選択可能な昼夜です。
 type RuleChoice struct {
-	Name       string `json:"name"`
-	Reference  string `json:"reference"`
-	File       string `json:"file"`
-	Day        bool   `json:"day"`
-	Night      bool   `json:"night"`
-	Supported  bool   `json:"supported"`
-	Reason     string `json:"reason"`
-	WindowOnly bool   `json:"window_only"`
-	WindowHint string `json:"window_hint"`
+	Name       string   `json:"name"`
+	Reference  string   `json:"reference"`
+	Products   []string `json:"products,omitempty"`
+	File       string   `json:"file"`
+	Day        bool     `json:"day"`
+	Night      bool     `json:"night"`
+	Supported  bool     `json:"supported"`
+	Reason     string   `json:"reason"`
+	WindowOnly bool     `json:"window_only"`
+	WindowHint string   `json:"window_hint"`
 }
 
 // ListRuleChoices は銘柄接頭辞のある実TOMLを列挙し、内容を実行エンジンの型で検査します。
@@ -57,10 +58,14 @@ func ListRuleChoices(cfg Config) ([]RuleChoice, error) {
 		}
 		name := strings.TrimSuffix(entry.Name(), ".toml")
 		reference, _, found := strings.Cut(name, "_")
-		if !found || (reference != "NK225" && reference != "TOPIX") {
+		if name != rules.Night553Method && (!found || (reference != "NK225" && reference != "TOPIX")) {
 			continue
 		}
 		choice := RuleChoice{Name: name, Reference: reference, File: entry.Name()}
+		if name == rules.Night553Method {
+			choice.Reference = ""
+			choice.Products = []string{"NK225", "NK225mini", "NK225micro", "TOPIX", "TOPIXmini"}
+		}
 		profile, known := profiles[name]
 		if !known {
 			choice.Reason = "この名前の売買手法は実行エンジンに未実装です。式ファイルの複製だけでは選択できません"
@@ -74,6 +79,10 @@ func ListRuleChoices(cfg Config) ([]RuleChoice, error) {
 			_, dayErr := rules.SelectProfile(reference, "Day", name)
 			_, nightErr := rules.SelectProfile(reference, "Night", name)
 			choice.Day, choice.Night = dayErr == nil, nightErr == nil
+			if profile == rules.Night553Profile {
+				choice.Night = true
+				choice.WindowHint = "日経225系・TOPIX系の夜間に使います。同じモードで運転する商品の予約と保有は合計1枚です"
+			}
 			if profile == "p05" || profile == "p164_06" {
 				choice.WindowOnly = true
 				choice.WindowHint = "夜間開始から米国開始15分前まで。時間帯枠で指定してください"

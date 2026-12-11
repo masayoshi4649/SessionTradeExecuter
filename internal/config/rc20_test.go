@@ -12,7 +12,7 @@ import (
 //
 // 引数: t(*testing.T) は試験の報告先です。返り値: なし。
 func TestRC20ProductAndSession(t *testing.T) {
-	for method, count := range map[string]int{"RC20": 6, "RC20_CASH": 11, "RC20_POINTS": 11} {
+	for method, count := range map[string]int{"RC20": 6, "RC20_CASH": 11, "RC20_POINTS": 11, rules.RC20OppositeMethod: 14, rules.RC20ReentryMethod: 14} {
 		for _, product := range []string{"NK225", "NK225mini", "NK225micro", "TOPIX", "TOPIXmini"} {
 			for _, phase := range []string{"Day", "Night"} {
 				for _, explicit := range []bool{false, true} {

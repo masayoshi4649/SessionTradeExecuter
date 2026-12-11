@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"path/filepath"
 	"testing"
@@ -145,20 +146,36 @@ func TestOwnedSnapshotVerification(t *testing.T) {
 	if err := m.VerifyOwned(base); err != nil {
 		t.Fatal("外部玉を所有玉へ混ぜました:", err)
 	}
-	for _, mutation := range []func(*controller.OrdersView){
-		func(v *controller.OrdersView) { v.Positions = v.Positions[1:] },
-		func(v *controller.OrdersView) { v.Positions[0].Quantity = 4 },
-		func(v *controller.OrdersView) { v.Positions[0].Quantity = 6 },
-		func(v *controller.OrdersView) { v.Positions[0].Quantity = math.Inf(1) },
-		func(v *controller.OrdersView) { v.Positions[0].Side = "sell" },
-		func(v *controller.OrdersView) { v.Positions[0].Symbol = "other" },
-		func(v *controller.OrdersView) { v.Positions = append(v.Positions, v.Positions[0]) },
+	for _, tc := range []struct {
+		mutate    func(*controller.OrdersView)
+		reduction bool
+	}{
+		{func(v *controller.OrdersView) { v.Positions = v.Positions[1:] }, true},
+		{func(v *controller.OrdersView) { v.Positions[0].Quantity = 4 }, true},
+		{func(v *controller.OrdersView) { v.Positions[0].Quantity = 6 }, false},
+		{func(v *controller.OrdersView) { v.Positions[0].Quantity = math.Inf(1) }, false},
+		{func(v *controller.OrdersView) { v.Positions[0].Side = "sell" }, false},
+		{func(v *controller.OrdersView) { v.Positions[0].Symbol = "other" }, false},
+		{func(v *controller.OrdersView) { v.Positions = append(v.Positions, v.Positions[0]) }, false},
+		{func(v *controller.OrdersView) {
+			v.Positions[0].Quantity = 4
+			v.Positions = append(v.Positions, v.Positions[0])
+		}, false},
+		{func(v *controller.OrdersView) {
+			v.Positions[0].Quantity = 4
+			v.Positions[1].Quantity = 3
+		}, false},
+		{func(v *controller.OrdersView) {
+			v.Positions[0].Quantity = 4
+			v.Positions[1].Quantity = .5
+		}, false},
 	} {
 		view := base
 		view.Positions = append([]controller.Position(nil), base.Positions...)
-		mutation(&view)
-		if err := m.VerifyOwned(view); err == nil {
-			t.Fatal("所有玉の差異を見落としました")
+		tc.mutate(&view)
+		var reduction *OwnedQuantityDecreaseError
+		if err := m.VerifyOwned(view); err == nil || errors.As(err, &reduction) != tc.reduction {
+			t.Fatalf("所有玉の差異と手動決済の区分が不正です: %v, %+v", err, view.Positions)
 		}
 		if m.Quantity("core", "buy") != 5 || m.Quantity("extra", "sell") != 2 {
 			t.Fatal("照合だけで台帳数量を自動修正しました")
@@ -170,6 +187,9 @@ func TestOwnedSnapshotVerification(t *testing.T) {
 	}
 	view := base
 	view.Positions = nil
+	if err := m.VerifyOwned(view); err == nil || err.Error() != "所有建玉 core-hold の残数不一致: 台帳5枚・口座0枚、所有建玉 extra-hold の残数不一致: 台帳2枚・口座0枚" {
+		t.Fatalf("複数の所有玉の減少を記録できません: %v", err)
+	}
 	m.state.Orders = append(m.state.Orders, &pending{Status: "submitted"})
 	if err := m.VerifyOwned(view); err != nil {
 		t.Fatal("未確定注文中に非同時な口座差を確定しました")

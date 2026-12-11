@@ -76,11 +76,6 @@ func OpenNewRun(ctx context.Context, api NewRunAPI, logDir, statePath string, dr
 			return nil, err
 		}
 	}
-	previousHoldings := m.Positions()
-	oldQuantity := 0
-	for _, h := range previousHoldings {
-		oldQuantity += h.Quantity
-	}
 	var oldRuntime, newRuntime map[string]json.RawMessage
 	if len(m.state.RuntimeState) > 0 && string(m.state.RuntimeState) != "null" {
 		_ = json.Unmarshal(m.state.RuntimeState, &oldRuntime)
@@ -97,17 +92,31 @@ func OpenNewRun(ctx context.Context, api NewRunAPI, logDir, statePath string, dr
 	}
 	state := savedState{Symbol: symbol, DryRun: dryRun, Multiplier: multiplier, MaxPosition: maxPosition,
 		Holdings: map[string]*Holding{}, RuntimeState: runtime, AckCount: len(m.trades)}
-	metadata := map[string]any{"new_namespace": namespace, "dryrun": dryRun, "product": symbol,
-		"previous_max_position": m.state.MaxPosition, "new_max_position": maxPosition,
-		"previous_position_count": oldQuantity, "previous_holdings": previousHoldings,
-		"previous_runtime": m.state.RuntimeState, "confirmed_trades_kept": len(m.trades),
+	metadata := map[string]any{"new_namespace": namespace,
 		"reason": "毎起動を新規扱い。旧仮想玉は引継がず、旧実建玉は手動管理。新規上限は当起動の所有玉だけ。"}
-	if err = s.ArchiveAndSave(state, m.trades, metadata); err != nil {
+	if err = m.archiveOwnership(state, metadata); err != nil {
 		return nil, err
 	}
 	m.state = state
 	opened = true
 	return m, nil
+}
+
+// archiveOwnership は旧所有玉・運転状態と管理外移管の根拠を新しい台帳状態と一緒に確定します。
+//
+// 引数: next(savedState)は切替後の状態、metadata(map[string]any)は切替の種別に応じた記録です。
+// 返り値: error は監査・台帳の保存失敗です。
+func (m *Manager) archiveOwnership(next savedState, metadata map[string]any) error {
+	previous := m.Positions()
+	quantity := 0
+	for _, h := range previous {
+		quantity += h.Quantity
+	}
+	metadata["product"], metadata["dryrun"] = next.Symbol, next.DryRun
+	metadata["previous_max_position"], metadata["new_max_position"] = m.state.MaxPosition, next.MaxPosition
+	metadata["previous_position_count"], metadata["previous_holdings"] = quantity, previous
+	metadata["previous_runtime"], metadata["confirmed_trades_kept"] = m.state.RuntimeState, len(m.trades)
+	return m.store.ArchiveAndSave(next, m.trades, metadata)
 }
 
 // finishPreviousOrders は所有を記録済みの旧注文だけを取消し、全件の終了確認まで待ちます。

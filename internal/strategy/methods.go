@@ -1,18 +1,28 @@
 package strategy
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
+)
 
 // ParametersForMethod は銘柄・昼夜に対応する研究手法IDから設定一式を選びます。
 //
 // 引数: reference(string) はラージ参照市場、kind(string) は Day/Night、id(string) は研究手法IDです。
 // 返り値: Parameters は主担当と未参加補完を含む設定一式、error は未実装または用途が異なるIDです。
 func ParametersForMethod(reference, kind, id string) (Parameters, error) {
+	if (reference == "NK225" || reference == "TOPIX") && kind == "Night" && id == "NIGHT_553" {
+		p := DefaultParameters(reference, kind)
+		p.Method = id
+		p.Night.QuietSeconds = 0
+		return p, nil
+	}
 	if reference == "NK225" && ((kind == "Day" && id == "D164_15") || (kind == "Night" && (id == "P164_06" || id == "U165_03"))) {
 		p := DefaultParameters(reference, kind)
 		p.Method = id
 		return p, nil
 	}
-	if reference == "NK225" && kind == "Day" && (id == "S01" || id == "RC20" || id == "RC20_CASH" || id == "RC20_POINTS") {
+	if reference == "NK225" && kind == "Day" && (id == "S01" || rules.IsRC20Method(id)) {
 		p := DefaultParameters(reference, kind)
 		p.Method = id
 		return p, nil

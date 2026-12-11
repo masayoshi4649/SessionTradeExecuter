@@ -18,6 +18,7 @@ import (
 
 // prepared は履歴から準備した特徴と、実注文を出さずに復元するための観測列です。
 type prepared struct {
+	Night        *nightStream
 	Features     *strategy.Features
 	Plan         schedule.Plan
 	Generation   string
@@ -111,6 +112,20 @@ func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle,
 	if researchRequired {
 		features.EnableResearch()
 	}
+	if nightConfigured(cfg) && plan.Kind == "Night" {
+		symbol := ""
+		if len(referenceSymbol) > 0 {
+			symbol = referenceSymbol[0]
+		}
+		if symbol == "" && len(histories["NK225"].Data) > 0 {
+			symbol = histories["NK225"].Data[0].Symbol
+		}
+		result.Night, err = newNightStream(cfg, plan, symbol)
+		if err != nil {
+			return nil, err
+		}
+		result.Night.candles(bundle, cutoff, true)
+	}
 	if rcConfigured(cfg) && plan.Kind == "Day" {
 		symbol := ""
 		if len(referenceSymbol) > 0 {
@@ -196,6 +211,10 @@ func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle,
 			}
 			if board.CurrentPrice <= 0 || math.IsNaN(board.CurrentPrice) || math.IsInf(board.CurrentPrice, 0) {
 				counts[reference]["invalid_price"]++
+				if result.Night != nil {
+					// 553の返済は正常な最良気配のみで観測できる。
+					accepted = append(accepted, bootstrapRow{reference, board, at, ids[i], ""})
+				}
 				continue
 			}
 			previous = at
@@ -239,6 +258,17 @@ func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle,
 				return nil, err
 			}
 		}
+		if n := result.Night; n != nil {
+			if err = n.drain(row.at.Add(-time.Second), nil); err != nil {
+				return nil, err
+			}
+			if err = n.book(row.reference, row.board, row.at, row.inputID); err != nil {
+				return nil, err
+			}
+		}
+		if row.sourceHash == "" {
+			continue
+		}
 		clock := bootstrapSeconds(row.at)
 		board := row.board
 		observation, observeErr := features.OnBoard(referenceBoard(row.reference, clock, clock, board))
@@ -249,6 +279,11 @@ func prepareHistory(ctx context.Context, cfg config.Config, bundle candleBundle,
 		result.Last[row.reference] = observation
 		result.SourceHashes[row.reference] = append(result.SourceHashes[row.reference], row.sourceHash)
 		inputs[row.reference] = append(inputs[row.reference], row.inputID)
+	}
+	if n := result.Night; n != nil {
+		if err = n.drain(cutoff.Add(-time.Second), nil); err != nil {
+			return nil, err
+		}
 	}
 	if err = store.Event("履歴準備完了", plan.ID, "", base.Generation, time.Now(), map[string]any{
 		"cutoff": cutoff, "received_at": received, "counts": counts,

@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/rcsignal"
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
 )
 
 // RC20Decision は一つの原板行までに公表された199_02の入口候補です。
@@ -18,6 +19,8 @@ const (
 	rcStop
 	rcProtection
 	rcSession
+	rcOpposite
+	rcReverse
 )
 
 // rcReservation は新規要求から1秒後の最初の正常気配を待つ買売共通の一枠です。
@@ -44,7 +47,9 @@ type rcNotice struct {
 // RC20Portfolio は取得待機、保護、所有建玉、初参加と再開条件をセッション単位で保存します。
 // 実建玉・未決の証券注文は共通のCoreとOrdersへ記録します。
 type RC20Portfolio struct {
+	Reentry               *rc20Reentry   `json:",omitempty"`
 	Reservation           *rcReservation `json:",omitempty"`
+	Opposite              *rcReservation `json:",omitempty"`
 	Barrier               *rcBarrier     `json:",omitempty"`
 	Notices               [2]rcNotice
 	HoldID                string
@@ -108,10 +113,7 @@ func (p *Portfolio) rc20Mark(o Observation) {
 		pos.Floor = math.Max(pos.Floor, p.Rules.Number("rc20.broad_floor", env))
 		r.Armed = true
 	}
-	older, latest := r.Notices[0], r.Notices[1]
-	pair := older.Side == -pos.Side && latest.Side == -pos.Side &&
-		older.Index > pos.EntryIndex && older.Time >= pos.EntryTime &&
-		o.Time-older.Time <= 180 && o.Time-latest.Time <= 90
+	pair := p.rc20OppositePair(o.Time)
 	if !r.Narrow && p.Rules.Bool("rc20.narrow_arm", map[string]any{
 		"peak": pos.Peak, "move": move, "width": pos.Risk, "opposite_pair": pair,
 	}) {
@@ -141,6 +143,9 @@ func (p *Portfolio) observeRC20(o Observation, allow, emit, fresh bool) ([]Signa
 		(d.FallbackSide != 0 && (absRC20Side(d.FallbackSide) != 1 || !(d.FallbackWidth > 0) || !finite(d.FallbackWidth))) {
 		return nil, errors.New("RC20の入口の方向又は片幅が不正です")
 	}
+	if r.Reentry != nil && o.Time >= p.Session.Start && o.Time < p.Session.End {
+		r.Reentry.observe(o.Time, o.Last)
+	}
 	if o.Time >= p.Session.Start && o.Time < cutoff && d.MainSide != 0 {
 		r.Notices = [2]rcNotice{r.Notices[1], {Side: d.MainSide, Index: o.Index, Time: o.Time}}
 	}
@@ -165,6 +170,9 @@ func (p *Portfolio) observeRC20(o Observation, allow, emit, fresh bool) ([]Signa
 		if emit && fresh && normal && r.CloseReason != 0 && o.Time >= r.CloseAfter {
 			return p.emitRC20(o, "close", -pos.Side, pos.Risk, r.CloseReason), nil
 		}
+		if p.Config.Parameters.Method == rules.RC20OppositeMethod {
+			return p.observeRC20Opposite(o, emit && fresh && normal), p.Rules.Err()
+		}
 		return nil, nil
 	}
 	if err := p.Rules.Err(); err != nil {
@@ -174,6 +182,9 @@ func (p *Portfolio) observeRC20(o Observation, allow, emit, fresh bool) ([]Signa
 	if !allow || !emit || !fresh || o.Time < p.Session.Start+1200 || o.Time >= cutoff || r.Forced != "" {
 		r.Reservation = nil
 		return nil, nil
+	}
+	if q := r.Reservation; q != nil && q.Reason == rcReverse && d.CancelPending {
+		r.Reservation = nil
 	}
 	if p.Core.Pending != "" || r.Barrier != nil || o.Time <= r.LastExit || o.Time <= r.BlockedAt {
 		return nil, nil
@@ -198,6 +209,9 @@ func (p *Portfolio) observeRC20(o Observation, allow, emit, fresh bool) ([]Signa
 	} else if d.FallbackSide != 0 && !p.CoreEntered && o.Time >= p.Session.Start+2700 {
 		r.Reservation = &rcReservation{Side: d.FallbackSide, Width: d.FallbackWidth, At: o.Time, Index: o.Index, Reason: rcFallback, ValidUntil: d.ValidUntil}
 	}
+	if r.Reentry != nil && r.Reservation != nil && r.Reentry.skip(r.Reservation, p.Rules) {
+		r.Reservation = nil
+	}
 	return nil, nil
 }
 
@@ -221,7 +235,8 @@ func (p *Portfolio) emitRC20(o Observation, action string, side int, width float
 		return nil
 	}
 	names := map[int]string{rcMain: "199_02 主入口", rcFallback: "199_02 初参加補完",
-		rcTake: "RC20 固定利確", rcStop: "RC20 固定損切", rcProtection: "RC20 利益保護", rcSession: "RC20 場末返済"}
+		rcTake: "RC20 固定利確", rcStop: "RC20 固定損切", rcProtection: "RC20 利益保護", rcSession: "RC20 場末返済",
+		rcOpposite: "RC20 反対主通知で返済", rcReverse: "RC20 反対主通知でドテン"}
 	s.Reason = names[reason]
 	var cashFloor, protectionFloorPoints float64
 	if reason == rcProtection && p.rcTrail != nil {
@@ -243,12 +258,13 @@ func (p *Portfolio) emitRC20(o Observation, action string, side int, width float
 	}
 	evidence := struct {
 		Reservation           *rcReservation  `json:"reservation,omitempty"`
+		Opposite              *rcReservation  `json:"opposite,omitempty"`
 		Market                json.RawMessage `json:"market"`
 		Notices               [2]rcNotice     `json:"last_main_signals"`
 		Floor                 float64         `json:"floor_points"`
 		CashFloor             float64         `json:"cash_floor_yen,omitempty"`
 		ProtectionFloorPoints float64         `json:"protection_floor_points,omitempty"`
-	}{p.RC20.Reservation, s.Evidence, p.RC20.Notices, p.Core.Position.Floor, cashFloor, protectionFloorPoints}
+	}{p.RC20.Reservation, p.RC20.Opposite, s.Evidence, p.RC20.Notices, p.Core.Position.Floor, cashFloor, protectionFloorPoints}
 	s.Evidence, _ = json.Marshal(evidence)
 	if action == "close" {
 		s.Targets = []LotTarget{{ID: p.RC20.HoldID, Quantity: 1}}
@@ -282,6 +298,9 @@ func (p *Portfolio) fillRC20(f Fill, order *orderState) error {
 			EntryTime: f.Time, EntryIndex: p.LastIndex, Risk: s.Risk, Floor: -s.Risk,
 			Fees: pos.Fees, Realized: pos.Realized, RiskFraction: 1}
 		r.HoldID, r.Reservation = f.HoldID, nil
+		if r.Reentry != nil {
+			r.Reentry.StopSide = 0
+		}
 		p.CoreEntered = true
 		if reason := r.LateClose[s.ID]; reason != "" {
 			r.TemporaryClose = reason
@@ -296,15 +315,26 @@ func (p *Portfolio) fillRC20(f Fill, order *orderState) error {
 			return errors.New("RC20返済の対象建玉、方向又は枚数が不一致です")
 		}
 		pos.Realized += float64(pos.Side) * (f.Price - pos.Average) * p.Config.PointValue
+		if r.Reentry != nil {
+			r.Reentry.recordClose(s.ReasonCode, pos.Side, f.Time)
+		}
+		if s.ReasonCode != rcProtection {
+			r.Barrier = nil
+		}
+		if s.ReasonCode == rcOpposite && p.Rules.Bool("rc20.opposite_wait", nil) {
+			r.Barrier = &rcBarrier{Side: pos.Side, Entry: pos.Average, Width: pos.Risk}
+		}
+		if q := r.Opposite; q != nil && s.ReasonCode == rcOpposite && r.CloseReason == 0 &&
+			r.Forced == "" && r.TemporaryClose == "" && f.Time < q.ValidUntil && p.Rules.Bool("rc20.opposite_reverse", nil) {
+			r.Reservation = &rcReservation{Side: q.Side, Width: q.Width, Reason: rcReverse, At: f.Time, Index: p.LastIndex, ValidUntil: q.ValidUntil}
+		}
+		r.Opposite = nil
 		pos.Side, pos.Quantity = 0, 0
 		r.HoldID, r.LastExit, r.Armed, r.Narrow, r.NarrowPeak = "", f.Time, false, false, 0
 		r.TemporaryClose = ""
 		r.CloseReason, r.CloseAfter = 0, 0
 		r.WindowPeakYen, r.CashFloorYen, r.CashTrigger = 0, 0, ""
 		r.WindowPeakPoints, r.ProtectionFloorPoints, r.PointsTrigger = 0, 0, ""
-		if s.ReasonCode != rcProtection {
-			r.Barrier = nil
-		}
 	}
 	pos.Fees += f.Fee
 	order.Filled++
@@ -331,7 +361,7 @@ func (p *Portfolio) flattenRC20(owner string, at float64, reason string) []Signa
 		return nil
 	}
 	r := p.RC20
-	r.Reservation, r.Forced = nil, reason
+	r.Reservation, r.Opposite, r.Forced = nil, nil, reason
 	if r.Forced == "" {
 		r.Forced = "RC20 全返済"
 	}
@@ -353,7 +383,7 @@ func (p *Portfolio) FlattenTemporary(at float64, reason string) []Signal {
 		return p.Flatten(at, reason)
 	}
 	r := p.RC20
-	r.Reservation = nil
+	r.Reservation, r.Opposite = nil, nil
 	if order := p.Orders[p.Core.Pending]; order != nil && !order.Done && order.Signal.Action == "new" && order.Filled == 0 {
 		if r.LateClose == nil {
 			r.LateClose = map[string]string{}
@@ -377,6 +407,10 @@ func (p *Portfolio) restoreRC20() error {
 	if r == nil || pos.Quantity < 0 || pos.Quantity > 1 || (pos.Quantity == 1) != (r.HoldID != "") || p.Extra.Position.Quantity != 0 {
 		return errors.New("RC20の保存口座と一枚枠が不一致です")
 	}
+	if (r.Reentry != nil) != (p.Config.Parameters.Method == rules.RC20ReentryMethod) ||
+		(r.Reentry != nil && !r.Reentry.valid(r.LastExit, pos.Quantity)) {
+		return errors.New("RC20の保存された損切り後の時計、方向又は分足が不正です")
+	}
 	if pos.Quantity == 1 && (absRC20Side(pos.Side) != 1 || pos.Risk <= 0 || pos.Average <= 0 || !p.CoreEntered) {
 		return errors.New("RC20の保存建玉の売買側・幅・建値が不正です")
 	}
@@ -386,9 +420,17 @@ func (p *Portfolio) restoreRC20() error {
 			p.rcTrail != nil && p.rcTrail.inPoints && pos.Quantity == 1) {
 		return errors.New("RC20の保存された終盤最高値、保護床又はその単位が不正です")
 	}
+	pending := p.Orders[p.Core.Pending]
 	if q := r.Reservation; q != nil && (absRC20Side(q.Side) != 1 || q.Width <= 0 ||
-		(q.Reason != rcMain && q.Reason != rcFallback) || pos.Quantity != 0 || r.Barrier != nil || p.Core.Pending != "") {
+		(q.Reason != rcMain && q.Reason != rcFallback && q.Reason != rcReverse) || pos.Quantity != 0 || r.Barrier != nil ||
+		(q.Reason == rcReverse && (p.Config.Parameters.Method != rules.RC20OppositeMethod || q.ValidUntil <= q.At)) ||
+		(p.Core.Pending != "" && !(q.Reason == rcReverse && pending != nil && pending.Filled == 1 && pending.Signal.ReasonCode == rcOpposite))) {
 		return errors.New("RC20の保存新規予約が不整合です")
+	}
+	if q := r.Opposite; q != nil && (p.Config.Parameters.Method != rules.RC20OppositeMethod || pos.Quantity != 1 ||
+		q.Side != -pos.Side || q.Reason != rcOpposite || !finite(q.Width) || q.Width <= 0 || q.Index <= pos.EntryIndex ||
+		!finite(q.At) || !finite(q.ValidUntil) || q.At < pos.EntryTime || q.ValidUntil > q.At+30) {
+		return errors.New("RC20の反対主通知と所有建玉が不一致です")
 	}
 	if b := r.Barrier; b != nil && (absRC20Side(b.Side) != 1 || b.Width <= 0 || b.Entry <= 0) {
 		return errors.New("RC20の再開待機価格が不正です")

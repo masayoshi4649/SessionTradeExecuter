@@ -66,6 +66,25 @@ func registerAPI(mux *http.ServeMux, manager *Manager, token string) {
 		}
 		respondSettings(w, manager, token)
 	})
+	for path, acknowledge := range map[string]func(string, string, string, string) error{
+		"POST /api/products/{product}/acknowledge-error":        manager.AcknowledgeError,
+		"POST /api/products/{product}/acknowledge-manual-close": manager.AcknowledgeManualClose,
+	} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Token    string `json:"token"`
+				Revision string `json:"revision"`
+			}
+			if !decodeAPI(w, r, &body) || !knownProduct(w, manager, r.PathValue("product")) || !requireRevision(w, body.Revision) {
+				return
+			}
+			if err := acknowledge(r.PathValue("product"), body.Token, body.Revision, "REST API / "+r.RemoteAddr); err != nil {
+				respond(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
+			respondSettings(w, manager, token)
+		})
+	}
 	mux.HandleFunc("PUT /api/products/{product}/settings", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			MaxPerSide int                    `json:"max_per_side"`

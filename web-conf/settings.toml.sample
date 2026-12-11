@@ -46,10 +46,10 @@ mode = "off"
 max_per_side = 2
 # 日中の標準はNK225_D164_15。旧手法も画面から選択できます。
 day = "NK225_D164_15"
-# 互換用の夜間名。新標準の前半・後半は下の時間帯枠で分離します。
-night = "NK225_U165_03"
+# 夜間は日経225系・TOPIX系で共通の553を使用します。
+night = "NIGHT_553"
 
-# 日経の標準は4枠です。時間帯を明示した場合は上のday/nightより優先します。
+# 日中と夜間の2枠です。時間帯を明示した場合は上のday/nightより優先します。
 [[instruments.windows]]
 # 同じ商品の中で重複しない時間帯ID。
 id = "Day"
@@ -63,40 +63,16 @@ end = "SESSION_END"
 method = "NK225_D164_15"
 
 [[instruments.windows]]
-# 夜間の米国前を担当する時間帯ID。
-id = "NightPreUS"
-# 夜間。
+# 夜間枠の識別子。
+id = "Night"
+# 553を運転するセッション。
 session = "Night"
-# 夜間立会開始。日本時間の固定値で市場時刻を再定義しません。
+# 立会開始から夜間の両指数の値動きを観測します。
 start = "SESSION_START"
-# 米国現物開始の15分前に当運転所有分を返済し、照合完了を待ちます。夏時間へ追従します。
-end = "US_OPEN-00:15"
-# 米国前はP164_06。P05を元に少量初回・利益残玉を保護し、追撃玉の50円逆行を返済します。
-method = "NK225_P164_06"
-
-[[instruments.windows]]
-# 米国寄付き前後の静観枠です。
-id = "NightUSQuiet"
-# 夜間。
-session = "Night"
-# 米国開始15分前。
-start = "US_OPEN-00:15"
-# 米国開始15分後。
-end = "US_OPEN+00:15"
-# 空文字は新規を行わない静観。商品OFFの管理放棄とは異なります。
-method = ""
-
-[[instruments.windows]]
-# 米国後を担当する時間帯ID。
-id = "NightPostUS"
-# 夜間。
-session = "Night"
-# 米国開始15分後から新しい売買状態で準備。指標は継続し、D07固有の待機も維持します。
-start = "US_OPEN+00:15"
-# 夜間立会終了。終了前返済設定を維持します。
+# 新規と返済の締切は553自身が管理します。
 end = "SESSION_END"
-# 米国後はU165_03。D07を元に反対板の価格帯と表示数量を確認し、初回を最大30秒待機します。
-method = "NK225_U165_03"
+# 日経225系・TOPIX系が夜間に共用する手法。
+method = "NIGHT_553"
 
 [[instruments]]
 # ラージの板を用いて日経225miniを1枚取引します。
@@ -107,6 +83,8 @@ mode = "off"
 max_per_side = 1
 # 日中の日経199_02入口とR02保護・再開待機の組合せです。
 day = "NK225_RC20_POINTS"
+# 夜間は日経225系・TOPIX系で共通の553を使用します。
+night = "NIGHT_553"
 
 [[instruments.windows]]
 # 日中枠の識別子。
@@ -117,8 +95,20 @@ session = "Day"
 start = "SESSION_START"
 # RC20の場末返済は通常15:29に要求し15:30までの全決済を目指します。
 end = "SESSION_END"
-# 日経225miniの日中に適用する手法。夜間は運転枠がなく全て静観です。
+# 日経225miniの日中に適用する手法。
 method = "NK225_RC20_POINTS"
+
+[[instruments.windows]]
+# 夜間枠の識別子。
+id = "Night"
+# 553を運転するセッション。
+session = "Night"
+# 立会開始から夜間の両指数の値動きを観測します。
+start = "SESSION_START"
+# 新規と返済の締切は553自身が管理します。
+end = "SESSION_END"
+# 日経225系・TOPIX系が夜間に共用する手法。
+method = "NIGHT_553"
 
 [[instruments]]
 # 発注する商品名。日経225microです。
@@ -129,10 +119,10 @@ mode = "off"
 max_per_side = 20
 # 日中の手法ID。
 day = "NK225_D164_15"
-# 旧形式との互換用の夜間手法ID。下の時間帯枠を優先します。
-night = "NK225_U165_03"
+# 夜間は日経225系・TOPIX系で共通の553を使用します。
+night = "NIGHT_553"
 
-# 日経の標準は4枠です。時間帯を明示した場合は上のday/nightより優先します。
+# 日中と夜間の2枠です。時間帯を明示した場合は上のday/nightより優先します。
 [[instruments.windows]]
 # 同じ商品の中で重複しない時間帯ID。
 id = "Day"
@@ -146,40 +136,16 @@ end = "SESSION_END"
 method = "NK225_D164_15"
 
 [[instruments.windows]]
-# 夜間の米国前を担当する時間帯ID。
-id = "NightPreUS"
-# 夜間。
+# 夜間枠の識別子。
+id = "Night"
+# 553を運転するセッション。
 session = "Night"
-# 夜間立会開始。日本時間の固定値で市場時刻を再定義しません。
+# 立会開始から夜間の両指数の値動きを観測します。
 start = "SESSION_START"
-# 米国現物開始の15分前に当運転所有分を返済し、照合完了を待ちます。夏時間へ追従します。
-end = "US_OPEN-00:15"
-# 米国前はP164_06。P05を元に少量初回・利益残玉を保護し、追撃玉の50円逆行を返済します。
-method = "NK225_P164_06"
-
-[[instruments.windows]]
-# 米国寄付き前後の静観枠です。
-id = "NightUSQuiet"
-# 夜間。
-session = "Night"
-# 米国開始15分前。
-start = "US_OPEN-00:15"
-# 米国開始15分後。
-end = "US_OPEN+00:15"
-# 空文字は新規を行わない静観。商品OFFの管理放棄とは異なります。
-method = ""
-
-[[instruments.windows]]
-# 米国後を担当する時間帯ID。
-id = "NightPostUS"
-# 夜間。
-session = "Night"
-# 米国開始15分後から新しい売買状態で準備。指標は継続し、D07固有の待機も維持します。
-start = "US_OPEN+00:15"
-# 夜間立会終了。終了前返済設定を維持します。
+# 新規と返済の締切は553自身が管理します。
 end = "SESSION_END"
-# 米国後はU165_03。D07を元に反対板の価格帯と表示数量を確認し、初回を最大30秒待機します。
-method = "NK225_U165_03"
+# 日経225系・TOPIX系が夜間に共用する手法。
+method = "NIGHT_553"
 
 [[instruments]]
 # 発注する商品名。TOPIXラージです。
@@ -190,8 +156,8 @@ mode = "off"
 max_per_side = 2
 # 日中の手法名。TOPIX系はTOPIX_T06です。
 day = "TOPIX_T06"
-# 夜間の手法名。TOPIX系はTOPIX_T04です。
-night = "TOPIX_T04"
+# 夜間は日経225系・TOPIX系で共通の553を使用します。
+night = "NIGHT_553"
 
 [[instruments]]
 # 発注する商品名。TOPIXminiです。
@@ -202,5 +168,5 @@ mode = "off"
 max_per_side = 10
 # 日中の手法ID。
 day = "TOPIX_T06"
-# 夜間の手法ID。
-night = "TOPIX_T04"
+# 夜間は日経225系・TOPIX系で共通の553を使用します。
+night = "NIGHT_553"

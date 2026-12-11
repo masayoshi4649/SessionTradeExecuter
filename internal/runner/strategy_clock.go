@@ -43,6 +43,11 @@ func entryExpired(m *marketRuntime, s strategy.Signal, now time.Time) bool {
 // 引数: m（*marketRuntime）は手法・立会情報。返り値: time.Time は新規禁止の開始時刻。
 func entryDeadline(m *marketRuntime) time.Time {
 	common := m.Saved.Plan.ForceClose
+	if uses553(m) {
+		if limit := m.Saved.Plan.End.Add(-16 * time.Minute); limit.Before(common) {
+			return limit
+		}
+	}
 	if m.Portfolio != nil && m.Portfolio.RC20 != nil {
 		if limit := m.Saved.Plan.End.Add(-16 * time.Minute); limit.Before(common) {
 			return limit
@@ -56,6 +61,11 @@ func entryDeadline(m *marketRuntime) time.Time {
 // 引数: m（*marketRuntime）は運転口座。返り値: time.Time は時計による返済要求の時刻。
 func closeDeadline(m *marketRuntime) time.Time {
 	common := m.Saved.Plan.ForceClose
+	if uses553(m) {
+		if limit := m.Saved.Plan.End.Add(-15 * time.Minute); limit.Before(common) {
+			return limit
+		}
+	}
 	if m.Portfolio != nil && m.Portfolio.RC20 != nil {
 		if limit := m.Saved.Plan.End.Add(-16*time.Minute + time.Second); limit.Before(common) {
 			return limit

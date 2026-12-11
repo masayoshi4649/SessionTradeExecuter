@@ -105,7 +105,9 @@ h1 { font-weight: 600; font-size: 27px; letter-spacing: .04em; margin: 0 0 9px; 
 .session-label { overflow-wrap: anywhere; }
 .timestamps { text-align: right; white-space: nowrap; }
 .timestamps time { color: #c5cfdf; margin-left: 5px; font-variant-numeric: tabular-nums; }
-.card-error { font-size: 11px; line-height: 1.7; color: #ffbec0; background: #35262d; padding: 10px; border: 1px solid #70404b; border-radius: 5px; margin: 12px 0 0; overflow-wrap: anywhere; }
+.card-error { font-size: 11px; line-height: 1.7; color: #ffbec0; background: #35262d; padding: 10px; border: 1px solid #70404b; border-radius: 5px; margin: 12px 0 0; overflow-wrap: anywhere; white-space: pre-line; }
+.recovery-actions { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.recovery-actions .button { margin-top: 8px; }
 .confirm-panel { margin: 10px 0; background: #33291e; border: 1px solid #82633b; border-radius: 6px; padding: 12px; }
 .confirm-panel p { font-size: 11px; color: #f4d8b1; margin: 0 0 11px; line-height: 1.7; }
 .confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; }

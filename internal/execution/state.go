@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/controller"
@@ -84,18 +85,35 @@ func (m *Manager) Event(kind, session, code, correlation string, at time.Time, p
 	return m.store.Event(kind, session, code, correlation, at, payload)
 }
 
+// OwnedQuantityDecreaseError は全所有建玉を照合し、口座残数の減少だけが見つかった場合の差異です。
+type OwnedQuantityDecreaseError struct {
+	differences []string
+}
+
+// Error は残数が減少した建玉ごとに、所有台帳と口座の数量を示します。
+//
+// 引数: なし。
+// 返り値: string は建玉ID順にまとめた不一致の内容です。
+func (e *OwnedQuantityDecreaseError) Error() string {
+	return strings.Join(e.differences, "、")
+}
+
 // VerifyOwned は注文未確定がないとき、自分の建玉 ID と口座実残の一致を検査します。
 //
 // 引数: view controller.OrdersView は呼出元が取得時刻の鮮度を確認した口座照会です。
-// 返り値: error は所有記録との不一致です。状態は修正せず、継続時間の判定は呼出元が行います。
+// 返り値: error は所有記録との不一致です。全差異が数量減少の場合は *OwnedQuantityDecreaseError です。
 // 仮想実行・未確定注文・取得失敗・切断中は検査を行いません。
 func (m *Manager) VerifyOwned(view controller.OrdersView) error {
 	if m.state.DryRun || m.HasPending() || !view.Connected || view.BrokerStale || view.PositionsStale ||
 		view.BrokerError != "" || view.PositionsError != "" {
 		return nil
 	}
+
+	// ----------------------------------------
+	// 減少は全件の確認後に返し、同じ口座照会に含まれる重複・属性異常・数量増加を優先します。
+	var reductions []string
 	for _, owned := range m.Positions() {
-		observed := 0
+		observed := 0.0
 		found := false
 		for _, position := range view.Positions {
 			if position.ExecutionID != owned.HoldID {
@@ -112,14 +130,17 @@ func (m *Manager) VerifyOwned(view controller.OrdersView) error {
 				position.Quantity < 0 || math.Trunc(position.Quantity) != position.Quantity {
 				return fmt.Errorf("所有建玉 %s の口座数量が不正です", owned.HoldID)
 			}
-			if position.Quantity != float64(owned.Quantity) {
-				return fmt.Errorf("所有建玉 %s の残数不一致: 台帳%d枚・口座%.0f枚", owned.HoldID, owned.Quantity, position.Quantity)
-			}
-			observed = int(position.Quantity)
+			observed = position.Quantity
 		}
-		if observed != owned.Quantity {
-			return fmt.Errorf("所有建玉 %s の残数不一致: 台帳%d枚・口座%d枚", owned.HoldID, owned.Quantity, observed)
+		if observed > float64(owned.Quantity) {
+			return fmt.Errorf("所有建玉 %s の残数不一致: 台帳%d枚・口座%.0f枚", owned.HoldID, owned.Quantity, observed)
 		}
+		if observed < float64(owned.Quantity) {
+			reductions = append(reductions, fmt.Sprintf("所有建玉 %s の残数不一致: 台帳%d枚・口座%.0f枚", owned.HoldID, owned.Quantity, observed))
+		}
+	}
+	if len(reductions) != 0 {
+		return &OwnedQuantityDecreaseError{differences: reductions}
 	}
 	return nil
 }

@@ -1,5 +1,25 @@
 package rules
 
+// RC20OppositeMethod は保有中に正式な反対主通知で返済を検討する日経デイの短い手法IDです。
+const RC20OppositeMethod = "RC20_POINTS_OPPOSITE"
+
+// RC20OppositeProfile は反対主通知版の外部ルールと保存指紋を区別する内部IDです。
+const RC20OppositeProfile = "rc20_points_opposite"
+
+// RC20ReentryMethod は損切り後の再取得を管理する日経デイ値幅版の手法IDです。
+const RC20ReentryMethod = "RC20_POINTS_REENTRY"
+
+// RC20ReentryProfile は再取得版のルールファイルと運転状態を識別します。
+const RC20ReentryProfile = "rc20_points_reentry"
+
+// IsRC20Method は日経199_02の入口と一枚口座を共有する短い手法IDか調べます。
+//
+// 引数: method(string) は銘柄名を取り除いた手法IDです。
+// 返り値: bool は日経デイのRC20系なら真です。
+func IsRC20Method(method string) bool {
+	return method == "RC20" || method == "RC20_CASH" || method == "RC20_POINTS" || method == RC20OppositeMethod || method == RC20ReentryMethod
+}
+
 // rc20Specs は日経199_02の幅と保有時の保護を組み合わせるRC20の出口式を返します。
 //
 // 引数: なし。返り値: []Spec は単純利確・損切と、広幅・反対通知による狭幅追尾の定義です。
@@ -49,5 +69,5 @@ func rc20PointSpecs() []Spec {
 // 引数: profile(string) は内部の小文字IDです。
 // 返り値: bool はRC20のいずれかの出口を選んだ場合に真です。
 func IsRC20Profile(profile string) bool {
-	return profile == "rc20" || profile == "rc20_cash" || profile == "rc20_points"
+	return profile == "rc20" || profile == "rc20_cash" || profile == "rc20_points" || profile == RC20OppositeProfile || profile == RC20ReentryProfile
 }

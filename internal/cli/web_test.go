@@ -16,11 +16,11 @@ import (
 func webConfiguration(action string) string {
 	text := "[startup]\naction='" + action + "'\n[web]\nport=8099\n[trading]\ndryrun=true\n"
 	for _, product := range []string{"NK225", "NK225mini", "NK225micro", "TOPIX", "TOPIXmini"} {
-		day, night := "TG04", "TG04"
+		day := "TG04"
 		if config.Reference(product) == "TOPIX" {
-			day, night = "T06", "T04"
+			day = "T06"
 		}
-		text += fmt.Sprintf("[[instruments]]\nproduct='%s'\nmax_per_side=10\nday='%s'\nnight='%s'\nenabled=false\n", product, day, night)
+		text += fmt.Sprintf("[[instruments]]\nproduct='%s'\nmax_per_side=10\nday='%s'\nnight='NIGHT_553'\nenabled=false\n", product, day)
 	}
 	return text
 }
@@ -44,10 +44,10 @@ func TestWebDispatchAndCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if webCalls != 1 || singleCalls != 0 || !strings.Contains(out.String(), "TOPIXmini") {
+	if webCalls != 1 || singleCalls != 0 || strings.Count(out.String(), "夜NIGHT_553") != 5 {
 		t.Fatal("Webと単品の起動が混在しました", out.String())
 	}
-	invalid := strings.Replace(webConfiguration("run"), "night='TG04'", "night='存在しないID'", 1)
+	invalid := strings.Replace(webConfiguration("run"), "night='NIGHT_553'", "night='存在しないID'", 1)
 	if Run(context.Background(), configuration(t, invalid), nil, &out, &out, operations) == nil {
 		t.Fatal("未対応手法を許可しました")
 	}

@@ -3,6 +3,7 @@ package webui
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,8 @@ type ProductState struct {
 	Enabled             bool             `json:"enabled"`
 	Status              string           `json:"status"`
 	Error               string           `json:"error"`
+	ErrorToken          string           `json:"error_token,omitempty"`
+	ManualCloseToken    string           `json:"manual_close_token,omitempty"`
 	Snapshot            *runner.Snapshot `json:"snapshot"`
 	DetachedSnapshot    *runner.Snapshot `json:"detached_snapshot"`
 	SettingsEditable    bool             `json:"settings_editable"`
@@ -198,9 +201,9 @@ func (m *Manager) setModeLocked(product, mode, revision, source string) error {
 		m.mu.Unlock()
 		return errors.New("対象の商品がありません")
 	}
-	if p.finished && mode != "off" {
+	if (p.finished || p.state.ErrorToken != "") && mode != "off" {
 		m.mu.Unlock()
-		return errors.New("この商品の運転はエラーで停止しています。所有建玉・注文・ログを確認してください。安全を確認できないため画面から再起動しません")
+		return errors.New("この商品はエラーで停止しています。停止理由を確認し、商品カードの「エラー停止を解除」を押してから運転モードを選んでください")
 	}
 	m.mu.Unlock()
 	s, _ := m.Settings()
@@ -218,12 +221,92 @@ func (m *Manager) setModeLocked(product, mode, revision, source string) error {
 	if err != nil && mode == "off" {
 		m.applyEmergencyOff(product)
 		m.mu.Lock()
-		if !p.finished {
+		if !p.finished && p.state.ErrorToken == "" {
 			p.state.Error = "OFFは受け付けましたが、設定保存に失敗しました: " + err.Error()
+			if !p.started {
+				p.state.ErrorToken = rand.Text()
+			}
 		}
 		m.mu.Unlock()
 	}
 	return err
+}
+
+// AcknowledgeError は停止理由を確認した商品をOFFで保存し、次の運転を選べるようにします。
+//
+// 引数: product、token、revision、source（string）は商品、停止識別子、設定版、操作元です。
+// 返り値: error は対象の変更、操作記録・設定の保存失敗です。取引口座や所有台帳は操作しません。
+func (m *Manager) AcknowledgeError(product, token, revision, source string) error {
+	return m.acknowledgeStop(product, token, revision, source, false)
+}
+
+// AcknowledgeManualClose は手動決済を確認した商品の旧運転を管理外に移し、OFFで停止を解除します。
+//
+// 引数: product、token、revision、source（string）は商品、確認画面の停止識別子、設定版、操作元です。
+// 返り値: error は対象の変更、監査・設定・所有台帳の保存失敗です。
+func (m *Manager) AcknowledgeManualClose(product, token, revision, source string) error {
+	return m.acknowledgeStop(product, token, revision, source, true)
+}
+
+// acknowledgeStop は画面で確認した停止に限ってOFFを保存し、手動決済が指定された場合は旧所有玉も移管します。
+//
+// 引数: product、token、revision、source（string）は商品、操作に対応する識別子、設定版、操作元です。manualClose（bool）は手動決済の確認を表します。
+// 返り値: error は停止状態の不一致や記録の保存失敗です。
+func (m *Manager) acknowledgeStop(product, token, revision, source string, manualClose bool) error {
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	m.mu.Lock()
+	p := m.productLocked(product)
+	if m.closing || p == nil || p.started || token == "" {
+		m.mu.Unlock()
+		return errors.New("この商品で解除できる停止が見つかりません。現在の状態を確認してください")
+	}
+	expectedToken, event := p.state.ErrorToken, "エラー停止解除要求"
+	if manualClose {
+		expectedToken, event = p.state.ManualCloseToken, "手動決済による停止解除要求"
+	}
+	if token != expectedToken {
+		m.mu.Unlock()
+		return errors.New("この商品で解除できる停止が見つかりません。現在の状態を確認してください")
+	}
+	if revision != m.settings.Revision {
+		m.mu.Unlock()
+		return config.ErrSettingsConflict
+	}
+	cfg, reason, mode, errorToken := p.cfg, p.state.Error, p.state.ActiveMode, p.state.ErrorToken
+	m.mu.Unlock()
+
+	// ----------------------------------------
+	record := map[string]any{"at": time.Now(), "event": event, "product": product, "source": source,
+		"mode": mode, "reason": reason, "error_token": errorToken}
+	if manualClose {
+		record["namespace"] = token
+	}
+	if err := m.recordOperation(record); err != nil {
+		return fmt.Errorf("停止解除の操作記録を保存できません: %w", err)
+	}
+	if err := m.setModeLocked(product, "off", revision, source); err != nil {
+		return err
+	}
+	status := "OFF（エラー停止を解除しました）"
+	if manualClose {
+		// 希望モードをOFFに変更した場合も、手動決済の照合には停止時の実台帳を使います。
+		cfg.Trading.DryRun = false
+		if err := runner.ArchiveManualClose(cfg, token, reason, source); err != nil {
+			return fmt.Errorf("OFFを保存しましたが、旧運転の管理終了を記録できないため停止を維持します: %w", err)
+		}
+		status = "OFF（手動決済を確認し、停止を解除しました）"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p.finished = false
+	p.state.ActiveMode = "off"
+	p.state.Status = status
+	p.state.Error, p.state.ErrorToken, p.state.ManualCloseToken = "", "", ""
+	if manualClose {
+		p.state.DetachedSnapshot, p.state.Snapshot = p.state.Snapshot, nil
+	}
+	return nil
 }
 
 // SetEnabled は旧APIを商品別モードへ変換し、OFF後の開始を新規運転として扱います。
@@ -433,8 +516,12 @@ func (m *Manager) updateSettingsLocked(settings config.WebSettings, source, safe
 		p.state.MaxPerSide = market.MaxPerSide
 		p.state.DayMethod, p.state.NightMethod = worker.MethodName("Day"), worker.MethodName("Night")
 		p.state.SettingsRevision = next.Revision
-		if !p.finished {
-			p.state.Error = ""
+		// 停止後のOFF保存失敗は、対象商品のOFF再保存または解除が成功したときに確定します。
+		if !p.finished && auditErr == nil && auditCloseErr == nil && (p.state.ErrorToken == "" || market.Product == safetyOff) {
+			if p.state.ErrorToken != "" {
+				p.state.Status = "OFF（設定を保存しました）"
+			}
+			p.state.Error, p.state.ErrorToken = "", ""
 		}
 	}
 	m.mu.Unlock()
@@ -464,7 +551,11 @@ func (m *Manager) applyEmergencyOff(product string) {
 	m.mu.Lock()
 	p.state.Mode, p.state.Enabled = "off", false
 	p.state.Pending = p.started
-	p.state.Status = "OFF（設定保存失敗・未約定注文の取消照合中）"
+	if p.started {
+		p.state.Status = "OFF（設定保存失敗・未約定注文の取消照合中）"
+	} else if !p.finished {
+		p.state.Status = "OFF（設定保存の再試行が必要です）"
+	}
 	m.mu.Unlock()
 }
 
@@ -585,6 +676,22 @@ func (m *Manager) runProduct(p *productWorker, cfg config.Config, control *runne
 	if err == nil && !m.closing && !control.DetachStopRequested() {
 		err = errors.New("管理終了の要求がない運転停止です。所有建玉・未確定注文を確認してください")
 	}
+	product, reason := p.state.Product, p.state.Error
+	m.mu.Unlock()
+	if err != nil {
+		reason = err.Error()
+		mode := "live"
+		if cfg.Trading.DryRun {
+			mode = "dryrun"
+		}
+		fmt.Printf("%s [運転停止/%s] %s: %v\n", time.Now().Format(time.RFC3339), product, mode, err)
+	}
+	auditErr := m.recordOperation(map[string]any{"at": time.Now(), "product": product, "event": "運転終了", "error": reason})
+
+	// ----------------------------------------
+	// 停止理由と解除操作を一緒に公開し、同じ理由で再停止した場合も前の操作と区別します。
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	p.started = false
 	p.state.Enabled, p.state.Pending = false, false
 	p.state.Status = "停止"
@@ -599,22 +706,15 @@ func (m *Manager) runProduct(p *productWorker, cfg config.Config, control *runne
 			p.state.Status = "OFF（旧建玉を管理外へ移管済み）"
 		}
 	}
-	entry := map[string]any{"at": time.Now(), "product": p.state.Product, "event": "運転終了", "error": p.state.Error}
-	m.mu.Unlock()
-	if err != nil {
-		mode := "live"
-		if cfg.Trading.DryRun {
-			mode = "dryrun"
-		}
-		fmt.Printf("%s [運転停止/%s] %s: %v\n", time.Now().Format(time.RFC3339), p.state.Product, mode, err)
-	}
-	auditErr := m.recordOperation(entry)
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if auditErr != nil && !m.closing {
 		p.finished = true
 		p.state.Error = errors.Join(err, fmt.Errorf("運転終了記録の保存失敗: %w", auditErr)).Error()
 		p.state.Status = "停止（エラー・要確認）"
+	} else if stop, ok := err.(*runner.ManualCloseStopError); ok && !m.closing && !cfg.Trading.DryRun {
+		p.state.ManualCloseToken = stop.Token
+	}
+	if !m.closing && (p.finished || p.state.Error != "") {
+		p.state.ErrorToken = rand.Text()
 	}
 	if !p.finished && !m.closing && p.state.Mode != "off" {
 		m.startProductLocked(p)

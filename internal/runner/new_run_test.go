@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/config"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/controller"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/execution"
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/journal"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/schedule"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/strategy"
 )
@@ -62,6 +64,67 @@ func TestRunStartsFreshAfterQuantityChange(t *testing.T) {
 	}
 	if saved.Namespace == "old-run" || len(saved.Namespace) != 32 || len(saved.Queue) != 0 || len(saved.Portfolio) > 0 && string(saved.Portfolio) != "null" || len(fresh.Positions()) != 0 || len(fresh.OutstandingFills()) != 0 || string(oldTrades) != string(newTrades) {
 		t.Fatal("過去状態の持越し又は過去約定改変があります", saved)
+	}
+}
+
+// TestDryRunBetweenLiveErrorAndRetry は実注文の結果不明で停止した商品をDryRunで起動し、次の実運転で旧注文の照合を確認します。
+//
+// 引数: t(*testing.T)は模擬APIと一時台帳を使う試験です。
+// 返り値: なし。
+func TestDryRunBetweenLiveErrorAndRetry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("結果不明の注文を再送または取消しました: %s %s", r.Method, r.URL.Path)
+		}
+		if r.URL.Path == "/api/v1/orders/future" {
+			_, _ = w.Write([]byte(`{"status":"ok","data":{"instanceId":"旧接続","connected":true}}`))
+			return
+		}
+		http.Error(w, "試験用の配信停止", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	cfg := startupConfig(t, server.URL, "NK225micro")
+	path := filepath.Join(cfg.Path(cfg.Runtime.DataDirectory), "live", cfg.InstanceID(), "NK225micro.sqlite")
+	store, err := journal.Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stopped := json.RawMessage(`{"symbol":"NK225micro","dryrun":false,"multiplier":10,"max_position":10,
+		"runtime_state":{"namespace":"停止した実運転"},"holdings":{},"ack_count":0,
+		"orders":[{"intent":{"id":"照合待ち","owner":"core","quantity":1,"price":65000,"side":"buy"},
+		"instance_id":"旧接続","raw":true,"status":"unknown","seen":{},"close_consumed":{}}]}`)
+	if err = store.Save(stopped, nil); err != nil {
+		t.Fatal(err)
+	}
+	var before json.RawMessage
+	if _, err = store.Load(&before); err != nil {
+		t.Fatal(err)
+	}
+
+	// ----------------------------------------
+	// DryRunは別台帳で新規起動し、後からONを選んだ場合だけ旧実注文を照合します。
+	cfg.Trading.DryRun = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err = Run(ctx, cfg); err != nil {
+		t.Fatal("未確定の実注文が残る状態でDryRunを開始できません", err)
+	}
+	if fresh := storedRuntime(t, cfg); len(fresh.Namespace) != 32 {
+		t.Fatal("DryRunの運転識別子を取得できません", fresh.Namespace)
+	}
+	var after json.RawMessage
+	if _, err = store.Load(&after); err != nil || string(before) != string(after) {
+		t.Fatal("DryRun起動で旧実台帳が変わりました", err)
+	}
+	cfg.Trading.DryRun = false
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err = Run(ctx, cfg); err == nil || !strings.Contains(err.Error(), "所有注文 照合待ち は送信結果不明") {
+		t.Fatal("旧実注文の結果を確認できないまま運転を開始しました", err)
+	}
+	if saved := storedRuntime(t, cfg); saved.Namespace != "停止した実運転" {
+		t.Fatal("照合失敗で旧実台帳の運転識別子が変わりました", saved.Namespace)
 	}
 }
 

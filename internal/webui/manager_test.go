@@ -181,3 +181,113 @@ func TestAuditFailureStillAllowsOff(t *testing.T) {
 		t.Fatal("記録できないONを許可しました")
 	}
 }
+
+// TestAcknowledgeAfterAuditRecovery は終了記録を書けなかった運転を、記録先の復旧後に解除できることを検査します。
+//
+// 引数: t(*testing.T)は一時フォルダと模擬運転を管理します。
+// 返り値: なし。障害中の解除要求は元の停止を保持し、復旧後の再試行でOFFを確定します。
+func TestAcknowledgeAfterAuditRecovery(t *testing.T) {
+	m, runs := controlledManager(t)
+	setTestMode(t, m, "NK225mini", "dryrun")
+	run := nextRun(t, runs)
+	setTestMode(t, m, "NK225mini", "off")
+	path := m.audit.Name()
+	if err := m.audit.Close(); err != nil {
+		t.Fatal(err)
+	}
+	run.finish <- nil
+	until(t, func() bool { return m.State().Products[1].ErrorToken != "" })
+	stopped := m.State().Products[1]
+	if !strings.Contains(stopped.Error, "運転終了記録の保存失敗") {
+		t.Fatal("操作記録を保存できなかった理由が見えません", stopped)
+	}
+	if err := m.AcknowledgeError(stopped.Product, stopped.ErrorToken, stopped.SettingsRevision, "試験"); err == nil {
+		t.Fatal("記録先の障害中に解除しました")
+	}
+	if current := m.State().Products[1]; current.Error != stopped.Error || current.ErrorToken != stopped.ErrorToken {
+		t.Fatal("再試行に必要な停止情報を失いました", current)
+	}
+
+	// ----------------------------------------
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.operation.Lock()
+	m.audit = file
+	m.operation.Unlock()
+	if err := m.AcknowledgeError(stopped.Product, stopped.ErrorToken, stopped.SettingsRevision, "試験"); err != nil {
+		t.Fatal(err)
+	}
+	if current := m.State().Products[1]; current.Error != "" || current.ErrorToken != "" || !current.SettingsEditable || current.Mode != "off" {
+		t.Fatal("記録先の復旧後にOFFへ戻れません", current)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), "エラー停止解除要求") || !strings.Contains(string(raw), stopped.ErrorToken) || !strings.Contains(string(raw), "運転終了記録の保存失敗") {
+		t.Fatal("元の障害と解除要求を記録していません", err)
+	}
+}
+
+// TestAcknowledgeAfterFailedOff は運転中・待機中のOFF保存失敗を、停止後に画面から解除できることを検査します。
+//
+// 引数: t(*testing.T)は一時設定と模擬運転を管理します。
+// 返り値: なし。保存先の復旧まで停止識別子と停止理由を保持します。
+func TestAcknowledgeAfterFailedOff(t *testing.T) {
+	for _, mode := range []string{"off", "dryrun"} {
+		t.Run(mode, func(t *testing.T) {
+			m, runs := controlledManager(t)
+			var run managedTestRun
+			if mode == "dryrun" {
+				setTestMode(t, m, "NK225mini", mode)
+				run = nextRun(t, runs)
+			}
+			revision := m.State().SettingsRevision
+			dir := filepath.Join(m.cfg.Root, "conf")
+			if err := os.Rename(dir, dir+".退避"); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.SetMode("NK225mini", "off", revision, "試験"); err == nil {
+				t.Fatal("OFFの保存失敗を通知しませんでした")
+			}
+			if err := m.SetMode("TOPIXmini", "off", revision, "試験"); err == nil {
+				t.Fatal("別商品のOFFの保存失敗を通知しませんでした")
+			}
+			other := m.State().Products[4]
+			if other.ErrorToken == "" {
+				t.Fatal("別商品の停止識別子がありません")
+			}
+			if mode == "dryrun" {
+				if current := m.State().Products[1]; !current.Pending || current.ErrorToken != "" {
+					t.Fatal("運転終了前に解除を許可しました", current)
+				}
+				run.finish <- nil
+			}
+			until(t, func() bool { return m.State().Products[1].ErrorToken != "" })
+			stopped := m.State().Products[1]
+			if err := m.AcknowledgeError(stopped.Product, stopped.ErrorToken, revision, "試験"); err == nil {
+				t.Fatal("OFFを保存できない状態で解除しました")
+			}
+			if current := m.State().Products[1]; current.Error != stopped.Error || current.ErrorToken != stopped.ErrorToken || current.Enabled {
+				t.Fatal("停止理由と再試行用の識別子を失いました", current)
+			}
+
+			// ----------------------------------------
+			if err := os.Rename(dir+".退避", dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.AcknowledgeError(stopped.Product, stopped.ErrorToken, revision, "試験"); err != nil {
+				t.Fatal(err)
+			}
+			if current := m.State().Products[1]; !current.SettingsEditable || current.ErrorToken != "" || current.Mode != "off" {
+				t.Fatal("保存先の復旧後も停止を解除できません", current)
+			}
+			if current := m.State().Products[4]; current.ErrorToken != other.ErrorToken || current.Error != other.Error {
+				t.Fatal("別商品の停止まで解除しました", current)
+			}
+			setTestMode(t, m, "TOPIXmini", "off")
+			if current := m.State().Products[4]; current.Error != "" || current.ErrorToken != "" || !current.SettingsEditable {
+				t.Fatal("対象商品のOFF再保存で保存失敗を解消できません", current)
+			}
+		})
+	}
+}

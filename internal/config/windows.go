@@ -110,10 +110,18 @@ func (c Config) ValidateMethodWindows() error {
 	// ----------------------------------------
 	// RC20の指数系統・昼夜・式の指定方法を旧形式と明示枠の双方で検査します。
 	for _, window := range c.MethodWindows() {
+		if window.Method == rules.Night553Method {
+			if window.Session != "Night" || (reference != "NK225" && reference != "TOPIX") {
+				return fmt.Errorf("%sは日経225系・TOPIX系の夜間専用です", window.Method)
+			}
+			if c.RuleEngine.File != "" {
+				return fmt.Errorf("%sはrule_engine.directory又は標準設定で指定してください", window.Method)
+			}
+		}
 		profile, err := rules.SelectProfile(reference, window.Session, window.Method)
 		if err != nil {
 			// 旧形式の未知手法は従来どおり戦略生成で拒否します。
-			if id, _ := ShortMethodID(reference, window.Method); id == "RC20" || id == "RC20_CASH" || id == "RC20_POINTS" {
+			if id, _ := ShortMethodID(reference, window.Method); rules.IsRC20Method(id) {
 				return err
 			}
 			continue

@@ -32,7 +32,7 @@ func (c *Config) loadRules() error {
 		sets := map[string]*rules.Set{}
 		for _, profile := range rules.ProfileNames() {
 			set, err := rules.LoadFor(filepath.Join(directory, rules.FileName(profile)), profile)
-			if rules.IsRC20Profile(profile) && os.IsNotExist(err) && !c.usesProfile(profile) {
+			if (rules.IsRC20Profile(profile) || profile == rules.Night553Profile) && os.IsNotExist(err) && !c.usesProfile(profile) {
 				continue
 			}
 			if err != nil {
@@ -96,7 +96,7 @@ func (c Config) ruleHash(all bool) string {
 	}
 	values := map[string]string{}
 	for profile, set := range c.RuleSets {
-		if !all && rules.IsRC20Profile(profile) && !c.usesProfile(profile) {
+		if !all && (rules.IsRC20Profile(profile) || profile == rules.Night553Profile) && !c.usesProfile(profile) {
 			continue
 		}
 		values[rules.Name(profile)] = set.Hash()
@@ -157,7 +157,7 @@ func (c *Config) bindDefaultRules() error {
 	needed := map[string]bool{}
 	add := func(reference, kind, method string) {
 		profile, err := rules.SelectProfile(reference, kind, method)
-		if err == nil && (rules.IsRC20Profile(profile) || profile == "d07" || profile == "s01" || profile == "p05" || profile == "d164_15" || profile == "p164_06" || profile == "u165_03") {
+		if err == nil && (rules.IsRC20Profile(profile) || profile == rules.Night553Profile || profile == "d07" || profile == "s01" || profile == "p05" || profile == "d164_15" || profile == "p164_06" || profile == "u165_03") {
 			needed[profile] = true
 		}
 	}

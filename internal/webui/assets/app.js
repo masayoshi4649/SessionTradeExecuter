@@ -280,13 +280,67 @@ function makeCard(product) {
   bottom.append(session, timestamps);
   const error = element("p", "card-error");
   error.hidden = true;
+  error.id = "error-" + product;
   error.setAttribute("role", "alert");
-  card.append(header, picker, confirm, stateRow, active, settingsHint, settingsPending, methods, pnl, positionRow, bottom, error);
+  const recoveryActions = element("div", "recovery-actions");
+  const acknowledgeButton = element("button", "button secondary acknowledge-error-button", "エラー停止を解除");
+  const manualCloseButton = element("button", "button secondary manual-close-button", "手動決済後の停止を解除");
+  for (const button of [acknowledgeButton, manualCloseButton]) {
+    button.type = "button";
+    button.hidden = true;
+    button.setAttribute("aria-describedby", error.id);
+    recoveryActions.append(button);
+  }
+  acknowledgeButton.addEventListener("click", () => acknowledgeError(product, false));
+  manualCloseButton.addEventListener("click", () => acknowledgeError(product, true));
+  card.append(header, picker, confirm, stateRow, active, settingsHint, settingsPending, methods, pnl, positionRow, bottom, error, recoveryActions);
   byId(info.group).append(card);
   settingsButton.addEventListener("click", () => openProduct(product, settingsButton));
   confirmButton.addEventListener("click", () => changeMode(product, "live"));
   cancelButton.addEventListener("click", () => { confirm.hidden = true; modeButtons.live.focus(); });
-  return { card, modeButtons, settingsButton, settingsHint, state, active, settingsPending, day, night, cap, realized, unrealized, buy, sell, pendingBadge, session, received, productReceived, decision, confirm, confirmButton, cancelButton, error };
+  return { card, modeButtons, settingsButton, settingsHint, state, active, settingsPending, day, night, cap, realized, unrealized, buy, sell, pendingBadge, session, received, productReceived, decision, confirm, confirmButton, cancelButton, error, acknowledgeButton, manualCloseButton };
+}
+
+/**
+ * 表示中の停止理由を確認して商品をOFFにし、選んだ方法でエラーを解除します。
+ *
+ * @param {string} product - 停止理由を表示している商品ID。
+ * @param {boolean} manualClose - 手動決済を確認して旧建玉の管理も終了する場合はtrue。
+ * @returns {Promise<void>} 確認の中止、または解除結果の表示が完了すると解決します。
+ */
+async function acknowledgeError(product, manualClose) {
+  const current = latestState?.products.find(item => item.product === product);
+  const token = manualClose ? current?.manual_close_token : current?.error_token;
+  if (!token || !settingsReady() || mutationBusy || latestState.closing) return;
+  const name = productInfo[product].name;
+  let detail = "注文・建玉の記録を保持します。再開するには解除後に運転モードを選んでください。";
+  if (manualClose) {
+    detail = "口座の建玉IDと枚数を手動決済の内容と照合してください。この商品に残った実建玉はすべて手動管理になります。";
+  } else if (current.active_mode === "live") {
+    detail = "口座で未約定注文と建玉を確認してください。解除後も注文・建玉の記録を保持します。";
+  }
+  if (!window.confirm(name + "のエラー停止を解除してOFFにしますか？\n\n" + current.error + "\n\n" + detail)) return;
+
+  // ----------------------------------------
+  mutationBusy = true;
+  mutationEpoch++;
+  operationErrors.delete(product);
+  render();
+  try {
+    const action = manualClose ? "acknowledge-manual-close" : "acknowledge-error";
+    const result = await api("/api/products/" + encodeURIComponent(product) + "/" + action, "POST", {
+      token, revision: latestSettings.revision
+    });
+    applyResult(result);
+    notify(name + "の停止を解除し、OFFにしました。再開するにはDryRunまたはONを選んでください。");
+  } catch (error) {
+    operationErrors.set(product, { message: error.message, errorToken: current.error_token });
+  } finally {
+    mutationBusy = false;
+    mutationEpoch++;
+    render();
+    await refresh();
+  }
 }
 
 /**
@@ -326,7 +380,7 @@ async function changeMode(product, mode) {
     applyResult(result);
     notify(result.message || productInfo[product].name + "を" + modes[mode] + "で保存しました。");
   } catch (error) {
-    operationErrors.set(product, error.message);
+    operationErrors.set(product, { message: error.message });
   } finally {
     mutationBusy = false;
     mutationEpoch++;
@@ -412,6 +466,8 @@ function render() {
     if (!current) {
       nodes.state.textContent = "設定にこの商品がありません";
       nodes.settingsButton.disabled = true;
+      nodes.acknowledgeButton.hidden = true;
+      nodes.manualCloseButton.hidden = true;
       for (const button of Object.values(nodes.modeButtons)) button.disabled = true;
       holdingKnown = false;
       known.live = false;
@@ -420,13 +476,17 @@ function render() {
     }
     const mode = current.mode || "off";
     const activeMode = current.active_mode || mode;
-    const waiting = mode === "off" && !current.pending;
+    const waiting = mode === "off" && !current.pending && !current.error_token;
     const snapshot = waiting ? {} : current.snapshot || {};
     const buy = Number.isFinite(snapshot.buy_quantity) ? snapshot.buy_quantity : waiting ? 0 : null;
     const sell = Number.isFinite(snapshot.sell_quantity) ? snapshot.sell_quantity : waiting ? 0 : null;
     const realized = waiting ? 0 : snapshot.session_realized_yen;
     const unrealized = buy === 0 && sell === 0 ? 0 : snapshot.unrealized_yen;
-    const err = operationErrors.get(product) || current.error || "";
+    const operationError = operationErrors.get(product);
+    let err = current.error || "";
+    if (operationError && (!operationError.errorToken || operationError.errorToken === current.error_token)) {
+      err = [err, operationError.message].filter(Boolean).join("\n");
+    }
     liveCount += mode === "live" ? 1 : 0;
     dryrunCount += mode === "dryrun" ? 1 : 0;
     holdingCount += (buy || 0) + (sell || 0);
@@ -445,11 +505,11 @@ function render() {
     nodes.settingsHint.hidden = !settingsBlocked;
     for (const [value, button] of Object.entries(nodes.modeButtons)) {
       button.setAttribute("aria-pressed", String(value === mode));
-      button.disabled = disabled;
+      button.disabled = disabled || Boolean(current.error_token && value !== "off");
     }
     nodes.confirmButton.disabled = disabled;
     nodes.cancelButton.disabled = mutationBusy;
-    if (!connected || mode === "live" || latestState.closing) nodes.confirm.hidden = true;
+    if (!connected || mode === "live" || current.error_token || latestState.closing) nodes.confirm.hidden = true;
     nodes.state.textContent = latestState.closing ? "終了処理中・注文の状態を確認しています" : current.status || snapshot.state || "待機中";
     nodes.active.textContent = mutationBusy ? "保存処理中…" : "指定 " + (modes[mode] || mode) + "  /  現在 " + (modeDescriptions[activeMode] || activeMode);
     if (snapshot.active_slot_id) nodes.active.textContent += " · " + (snapshot.slot_switching ? "時間帯切替・返済照合待ち" : snapshot.active_method || "時間帯静観") + (snapshot.active_slot_end ? "（" + clock(snapshot.active_slot_end) + "まで）" : "");
@@ -473,6 +533,10 @@ function render() {
     nodes.decision.textContent = clock(snapshot.decision_at);
     nodes.error.hidden = !err;
     nodes.error.textContent = err;
+    nodes.acknowledgeButton.hidden = !current.error_token;
+    nodes.acknowledgeButton.disabled = disabled;
+    nodes.manualCloseButton.hidden = !current.manual_close_token;
+    nodes.manualCloseButton.disabled = disabled;
   }
   byId("live-total").textContent = String(liveCount);
   byId("dryrun-total").textContent = String(dryrunCount);
@@ -602,7 +666,7 @@ async function saveGlobal(event) {
 }
 
 /**
- * 同じ参照銘柄の商品には共通の手法候補を昼夜別に表示し、未対応の候補は選択不可にします。
+ * 商品と昼夜に対応する手法を表示し、未対応の候補は選択不可にします。
  * @param {HTMLSelectElement} select - 候補を表示する選択欄。
  * @param {string} phase - 日中ならday、夜間ならnight。
  * @param {string} current - 保存済みの手法名。
@@ -612,7 +676,8 @@ async function saveGlobal(event) {
 function populateRules(select, phase, current, product) {
   select.replaceChildren();
   const reference = product.startsWith("NK225") ? "NK225" : "TOPIX";
-  const choices = rules.filter(rule => rule.reference === reference && (rule[phase] === true || rule.supported === false));
+  const choices = rules.filter(rule => (rule.products ? rule.products.includes(product) : rule.reference === reference)
+    && (rule[phase] === true || rule.supported === false));
   for (const rule of choices) {
     const option = element("option", "", rule.name + (rule.supported === false ? "（未対応）" : ""));
     option.value = rule.name;

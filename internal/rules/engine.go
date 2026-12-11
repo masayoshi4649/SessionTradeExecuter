@@ -127,7 +127,7 @@ func Compile(expressions map[string]string) (*Set, error) {
 // 引数: profile(string)、expressions(map[string]string)。返り値: *Setとerrorです。
 func CompileFor(profile string, expressions map[string]string) (*Set, error) {
 	specs := SpecsFor(profile)
-	if len(specs) == 0 {
+	if specs == nil {
 		return nil, fmt.Errorf("未対応のルールprofile: %s", profile)
 	}
 	if len(expressions) != len(specs) {
@@ -380,6 +380,9 @@ func Sample() []byte {
 func Content(profile string) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %sの判断条件。変更は再起動時に適用します。\n# 設定形式の版。1のまま使用します。\nversion = 1\n# このファイルが適用される銘柄と手法名。変更しません。\nprofile = %s\n\n[expressions]\n", Name(profile), quoteTOML(Name(profile)))
+	if profile == Night553Profile {
+		b.WriteString("# 日経225系・TOPIX系が共有する試行553の固定条件は実行ファイルに含まれます。\n")
+	}
 	for _, spec := range SpecsFor(profile) {
 		fmt.Fprintf(&b, "\n# %s\n", spec.Description)
 		keys := []string{}

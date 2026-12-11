@@ -1,6 +1,10 @@
 package strategy
 
-import "github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
+import (
+	"errors"
+
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
+)
 
 // bindRules は選択手法の全担当を同じ条件・エラー監視へ接続します。
 //
@@ -15,8 +19,19 @@ func (p *Portfolio) bindRules() error {
 		return err
 	}
 	p.Rules = runtime
-	if profile == "rc20_cash" || profile == "rc20_points" {
-		return p.bindRC20Trail(profile == "rc20_points")
+	if profile == rules.RC20ReentryProfile {
+		window := runtime.Number("rc20.reentry_stop_window_sec", nil)
+		pause := runtime.Number("rc20.reentry_pause_sec", nil)
+		if !finite(window) || window <= 0 || !finite(pause) || pause < 0 {
+			return errors.New("RC20の連続損切りの時間幅と新規休止秒数が不正です")
+		}
+	}
+	if profile == rules.RC20OppositeProfile &&
+		runtime.Bool("rc20.opposite_reverse", nil) && runtime.Bool("rc20.opposite_wait", nil) {
+		return errors.New("反対主通知の返済後にドテンと元価格までの待機を同時に指定できません")
+	}
+	if profile == "rc20_cash" || profile == "rc20_points" || profile == rules.RC20OppositeProfile || profile == rules.RC20ReentryProfile {
+		return p.bindRC20Trail(profile != "rc20_cash")
 	}
 	if p.Paper != nil {
 		p.Paper.Rules = runtime

@@ -78,11 +78,20 @@ func New(cfg Config, session Session) (*Portfolio, error) {
 	p := &Portfolio{Version: 1, Config: cfg, Session: session, Orders: map[string]*orderState{}, Executions: map[string]Fill{}, LastIndex: -1, PaperInputOrigin: -1, PaperRows: map[int64]int64{}}
 	p.Core = legState{Position: Position{Owner: "core"}, CloseTarget: -1, PaperCampaign: -1}
 	p.Extra = legState{Position: Position{Owner: "extra"}, CloseTarget: -1, PaperCampaign: -1}
-	if cfg.Parameters.Method == "RC20" || cfg.Parameters.Method == "RC20_CASH" || cfg.Parameters.Method == "RC20_POINTS" {
+	if cfg.Parameters.Method == "NIGHT_553" {
+		if session.Kind != "Night" {
+			return nil, errors.New("553は日経225系・TOPIX系のナイト専用です")
+		}
+		return p, p.bindRules()
+	}
+	if rules.IsRC20Method(cfg.Parameters.Method) {
 		if cfg.Reference != "NK225" || session.Kind != "Day" {
 			return nil, errors.New("RC20は日経225系の日中専用です")
 		}
 		p.RC20 = &RC20Portfolio{}
+		if cfg.Parameters.Method == rules.RC20ReentryMethod {
+			p.RC20.Reentry = &rc20Reentry{}
+		}
 		return p, p.bindRules()
 	}
 	if selectedMethod(cfg.Parameters.Method) {
@@ -272,6 +281,9 @@ func (p *Portfolio) observe(o Observation, allowEntry, emitOrders, fresh bool) (
 	}
 	p.LastTime = o.Time
 	p.LastIndex = o.Index
+	if p.Config.Parameters.Method == "NIGHT_553" {
+		return nil, nil // 両市場の同秒をまとめた後に共有口座から依頼を受ける。
+	}
 	p.s01Fresh = fresh && emitOrders
 	if p.RC20 != nil {
 		return p.observeRC20(o, allowEntry, emitOrders, fresh)
@@ -562,7 +574,13 @@ func Restore(data []byte) (*Portfolio, error) {
 	if err := p.Config.Validate(); err != nil {
 		return nil, err
 	}
-	if (p.Config.Parameters.Method == "RC20" || p.Config.Parameters.Method == "RC20_CASH" || p.Config.Parameters.Method == "RC20_POINTS") != (p.RC20 != nil) {
+	if p.Config.Parameters.Method == "NIGHT_553" {
+		if p.Session.Kind != "Night" || p.Paper != nil || p.RC20 != nil || p.Research != nil || p.Selected != nil || p.P05 != nil || p.S01 != nil {
+			return nil, errors.New("553の保存口座の構成が不正です")
+		}
+		return &p, p.bindRules()
+	}
+	if rules.IsRC20Method(p.Config.Parameters.Method) != (p.RC20 != nil) {
 		return nil, errors.New("RC20の手法と保存状態が一致しません")
 	}
 	if p.RC20 != nil {

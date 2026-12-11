@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -207,17 +208,17 @@ func TestIntegrationSubmissionCrashBeforeACK(t *testing.T) {
 	}
 }
 
-// TestIntegrationPartialAndOwner は実注文受付と部分約定終了を分け、追加担当へだけ反映します。
+// mockOwnedPosition は模擬APIで追加担当の買い注文を受け付け、部分約定を通知します。
 //
-// 引数: t *testing.T は試験です。
-// 返り値: なし。
-func TestIntegrationPartialAndOwner(t *testing.T) {
-	a, m, calls, now := integrationApp(t, "NK225", false)
+// 引数: t(*testing.T)、a(*app)、m(*marketRuntime)、now(time.Time)は試験と対象運転・時刻です。
+// 返り値: strategy.Signal は所有玉を作った新規依頼、controller.OrdersView は約定通知時の口座です。
+func mockOwnedPosition(t *testing.T, a *app, m *marketRuntime, now time.Time) (strategy.Signal, controller.OrdersView) {
+	t.Helper()
 	s := queueExtra(t, a, m, now)
 	if err := a.dispatch(context.Background(), m, now); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 1 || len(m.Manager.Records()) != 0 || !m.Manager.HasPending() {
+	if len(m.Manager.Records()) != 0 || !m.Manager.HasPending() {
 		t.Fatal("受付だけで約定させました")
 	}
 	view := a.view
@@ -227,6 +228,16 @@ func TestIntegrationPartialAndOwner(t *testing.T) {
 	if err := a.handle(context.Background(), feedEvent{Kind: "口座", At: now, View: view}); err != nil {
 		t.Fatal(err)
 	}
+	return s, view
+}
+
+// TestIntegrationPartialAndOwner は実注文受付と部分約定終了を分け、追加担当へだけ反映します。
+//
+// 引数: t *testing.T は試験です。
+// 返り値: なし。
+func TestIntegrationPartialAndOwner(t *testing.T) {
+	a, m, calls, now := integrationApp(t, "NK225", false)
+	s, view := mockOwnedPosition(t, a, m, now)
 	status := m.Portfolio.Status()
 	extraQuantity := 0
 	for _, position := range status.Positions {
@@ -234,12 +245,57 @@ func TestIntegrationPartialAndOwner(t *testing.T) {
 			extraQuantity = position.Quantity
 		}
 	}
-	if extraQuantity != 2 ||
+	if calls.Load() != 1 || extraQuantity != 2 ||
 		!m.Saved.Done[s.ID] || m.Manager.Quantity("core", "buy") != 0 || m.Manager.HasPending() {
 		t.Fatal("部分約定または担当の照合に誤りがあります")
 	}
 	if err := a.handle(context.Background(), feedEvent{Kind: "口座", At: now, View: view}); err != nil || len(m.Manager.Records()) != 1 {
 		t.Fatal("同じ約定を重複反映しました")
+	}
+}
+
+// TestManualCloseStop は口座残数の減少で停止した運転だけに手動解除の識別子を渡します。
+//
+// 引数: t(*testing.T) は試験です。
+// 返り値: なし。
+func TestManualCloseStop(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		quantity float64
+		canClear bool
+	}{
+		{"外部全決済", 0, true},
+		{"外部部分決済", 1, true},
+		{"口座残数の増加", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, m, calls, now := integrationApp(t, "NK225", false)
+			m.Saved.Namespace = "停止する運転"
+			_, view := mockOwnedPosition(t, a, m, now)
+			view.Positions[0].Quantity = tc.quantity
+			if tc.quantity == 0 {
+				view.Positions = nil
+			}
+			if err := a.handle(context.Background(), feedEvent{Kind: "口座", At: now, View: view}); err != nil {
+				t.Fatalf("初回の不一致で運転を終了しました: %v", err)
+			}
+
+			// ----------------------------------------
+			// 照会期限を過ぎても、同じ運転で新鮮な口座残数に差異がある場合の停止理由を確認します。
+			next := now.Add(duration(a.cfg.Runtime.AccountMaxAgeSeconds))
+			view.BrokerUpdatedAt, view.PositionsUpdatedAt = &next, &next
+			err := a.handle(context.Background(), feedEvent{Kind: "口座", At: next, View: view})
+			var stop *ManualCloseStopError
+			if err == nil || errors.As(err, &stop) != tc.canClear {
+				t.Fatalf("停止理由に応じた解除可否が違います: %v", err)
+			}
+			if tc.canClear && (stop.Token != m.Saved.Namespace || stop.Error() != fmt.Sprintf("NK225 口座と所有台帳の不一致が継続しました。数量を推測で変更せず停止します: 所有建玉 mock-hold の残数不一致: 台帳2枚・口座%.0f枚", tc.quantity)) {
+				t.Fatalf("停止理由または運転識別子が違います: %+v", stop)
+			}
+			if calls.Load() != 1 || m.Manager.Quantity("extra", "buy") != 2 || len(m.Manager.Records()) != 1 {
+				t.Fatal("停止時に追加の送信、数量の自動修正または約定の追記を行いました")
+			}
+		})
 	}
 }
 

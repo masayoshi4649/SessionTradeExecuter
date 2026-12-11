@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
 )
 
 // Methods は選択商品の昼夜それぞれに適用する公開手法IDです。
@@ -57,9 +58,12 @@ func methodShortID(reference, method string) (string, error) {
 	if method != strings.TrimSpace(method) {
 		return "", fmt.Errorf("手法IDの先頭・末尾に空白を付けないでください")
 	}
+	if method == rules.Night553Method {
+		return method, nil
+	}
 	// 区切りを含む登録済みの短IDも公開IDと同じ意味で受け取ります。
 	compound := func(id string) bool {
-		return id == "RC20_CASH" || id == "RC20_POINTS" || id == "D164_15" || id == "P164_06" || id == "U165_03"
+		return rules.IsRC20Method(id) || id == "D164_15" || id == "P164_06" || id == "U165_03"
 	}
 	if compound(method) {
 		return method, nil
@@ -82,6 +86,9 @@ func methodShortID(reference, method string) (string, error) {
 // 引数: reference(string)は判断用銘柄又は発注商品、method(string)は短ID又は銘柄付きID。
 // 返り値: stringはNK225_D07等の表記。不正な入力は隠さず元の表記を返します。
 func NameOfMethod(reference, method string) string {
+	if method == rules.Night553Method {
+		return method
+	}
 	if value := Reference(reference); value != "" {
 		reference = value
 	}

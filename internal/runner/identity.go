@@ -55,3 +55,45 @@ func acquireProductLock(cfg config.Config) (*processLock, error) {
 	}
 	return lock, nil
 }
+
+// ledgerLocks は運転中または手動解除中の台帳を他の運転・旧版移行から保護します。
+type ledgerLocks struct {
+	legacy, product, data, report, migrated *processLock
+}
+
+// acquire は通常の起動と手動解除で同じ順序のロックを取得します。
+//
+// 引数: cfg(config.Config)は商品・モード、base/data(string)はモードと運転別の保存先です。
+// 返り値: error は同時運転・移行との競合または保存先の異常です。失敗時も呼出元でcloseします。
+func (l *ledgerLocks) acquire(cfg config.Config, base, data string) error {
+	var err error
+	if l.legacy, err = acquireSharedLock(base); err != nil {
+		return fmt.Errorf("旧版運転または移行処理との同時起動はできません: %w", err)
+	}
+	if l.product, err = acquireProductLock(cfg); err != nil {
+		return err
+	}
+	if err = os.MkdirAll(data, 0700); err != nil {
+		return err
+	}
+	if l.data, err = acquireLock(data); err != nil {
+		return err
+	}
+	if l.report, err = acquireReportOwnerLock(cfg); err != nil {
+		return err
+	}
+	_, market := cfg.Selected()
+	l.migrated, err = acquireMigratedLegacyLock(filepath.Join(data, market.Product+".sqlite"), base)
+	return err
+}
+
+// close は正常時と途中失敗時に、取得した台帳のロックを逆順で解放します。
+//
+// 引数: なし。返り値: なし。
+func (l *ledgerLocks) close() {
+	for _, lock := range []*processLock{l.migrated, l.report, l.data, l.product, l.legacy} {
+		if lock != nil {
+			_ = lock.Close()
+		}
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/config"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/controller"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/rcsignal"
+	"github.com/masayoshi4649/SessionTradeExecuter/internal/rules"
 	"github.com/masayoshi4649/SessionTradeExecuter/internal/schedule"
 )
 
@@ -36,7 +37,7 @@ type rcSessionBars struct {
 // 返り値: bool は199_02の入口を共有する手法のとき真です。
 func rcMethod(method string) bool {
 	id, _ := config.ShortMethodID("NK225", method)
-	return id == "RC20" || id == "RC20_CASH" || id == "RC20_POINTS"
+	return rules.IsRC20Method(id)
 }
 
 // rcConfigured は商品または時間帯の指定から日経199の前史が必要か調べます。
@@ -184,16 +185,26 @@ func rcCandleBatch(engine *rcsignal.Engine, interval int, data controller.Candle
 
 // rcSeedSessions は配布物に同梱した指標初期化用の確定足だけを解凍します。
 //
-// 引数: なし。返り値: []rcSessionBars と読み込み失敗時のerror。
-func rcSeedSessions() ([]rcSessionBars, error) {
-	z, err := gzip.NewReader(strings.NewReader(rcSeed))
-	if err != nil {
-		return nil, err
+// 引数 extra（...string）は手法専用の追加gzip。返り値は確定足群（[]rcSessionBars）と解凍エラーです。
+func rcSeedSessions(extra ...string) ([]rcSessionBars, error) {
+	var sessions []rcSessionBars
+	for _, source := range append([]string{rcSeed}, extra...) {
+		z, err := gzip.NewReader(strings.NewReader(source))
+		if err != nil {
+			return nil, err
+		}
+		var batch []rcSessionBars
+		err = json.NewDecoder(z).Decode(&batch)
+		closeErr := z.Close()
+		if err != nil {
+			return nil, err
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		sessions = append(sessions, batch...)
 	}
-	defer z.Close()
-	var s []rcSessionBars
-	err = json.NewDecoder(z).Decode(&s)
-	return s, err
+	return sessions, nil
 }
 
 // rcExternalSession は過去場のCSVと板冒頭の銘柄コードを読み、限月を確定します。
@@ -350,13 +361,14 @@ func loadLocalRCBars(local string, before time.Time, sessions map[string]rcSessi
 
 // prepareRCEntry は同限月の完結済みの場だけを昇順に渡し、その後に当日の足を受け付けます。
 //
-// 引数: cfg（config.Config）は前史の場所、p（schedule.Plan）は当場、symbol（string）はラージの銘柄コード。
+// 引数: cfg（config.Config）は前史の場所、p（schedule.Plan）は当場、symbol（string）はラージの銘柄コード、
+// extra（...string）は手法別の追加種です。
 // 返り値: *rcsignal.Engine は当日用の入口、error は前史読込の不整合。
-func prepareRCEntry(cfg config.Config, p schedule.Plan, symbol string) (*rcsignal.Engine, error) {
+func prepareRCEntry(cfg config.Config, p schedule.Plan, symbol string, extra ...string) (*rcsignal.Engine, error) {
 	if symbol == "" {
 		return nil, fmt.Errorf("RC20のラージ限月を確認できません")
 	}
-	seed, err := rcSeedSessions()
+	seed, err := rcSeedSessions(extra...)
 	if err != nil {
 		return nil, err
 	}

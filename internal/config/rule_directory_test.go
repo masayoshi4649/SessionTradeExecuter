@@ -32,7 +32,7 @@ func TestCatalogWindowsByProductFamily(t *testing.T) {
 		"TOPIX": {"TOPIX", "TOPIXmini"},
 	}
 	for _, choice := range choices {
-		if !choice.Supported || (!choice.Day && !choice.Night) || len(families[choice.Reference]) == 0 {
+		if !choice.Supported || (!choice.Day && !choice.Night) || (len(families[choice.Reference]) == 0 && len(choice.Products) == 0) {
 			t.Fatalf("標準手法に選択可能な商品・時間帯がありません。候補=%+v", choice)
 		}
 		for _, session := range []string{"Day", "Night"} {
@@ -45,8 +45,15 @@ func TestCatalogWindowsByProductFamily(t *testing.T) {
 			}
 			cfg.Windows = []MethodWindow{window}
 			for reference, products := range families {
-				want := reference == choice.Reference && ((session == "Day" && choice.Day) || (session == "Night" && choice.Night))
 				for _, product := range products {
+					offered := reference == choice.Reference
+					if choice.Name == rules.Night553Method {
+						offered = true
+						if !reflect.DeepEqual(choice.Products, []string{"NK225", "NK225mini", "NK225micro", "TOPIX", "TOPIXmini"}) || choice.Day || !choice.Night {
+							t.Fatalf("553の商品・時間帯が不正です: %+v", choice)
+						}
+					}
+					want := offered && ((session == "Day" && choice.Day) || (session == "Night" && choice.Night))
 					cfg.Market = &SingleMarket{Product: product, MaxPerSide: 1}
 					if err := cfg.ValidateMethodWindows(); (err == nil) != want {
 						t.Fatalf("手法=%s、商品=%s、時間帯=%s、選択可の期待=%t、エラー=%v", choice.Name, product, session, want, err)

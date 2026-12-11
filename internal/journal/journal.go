@@ -139,13 +139,31 @@ PRAGMA user_version=1;
 // 引数: path(string)は永続DB、logDir(string)は呼出互換の旧引数で、保存先として使用しません。
 // 返り値: *Storeとerror。旧ログが存在しても変更・削除せず、空のlogDirも許容します。
 func Open(path, logDir string) (*Store, error) {
+	return openStore(path, false)
+}
+
+// OpenExisting は停止済み運転の既存台帳を、新規作成やスキーマ初期化をせずに開きます。
+//
+// 引数: path(string)は既存の永続DBのパスです。
+// 返り値: *Store は整合性確認済みの台帳、error は欠落・形式不正などの失敗です。
+func OpenExisting(path string) (*Store, error) {
+	return openStore(path, true)
+}
+
+// openStore はSQLiteの接続・形式検査を共通化し、通常起動時だけ不足した表を準備します。
+//
+// 引数: path(string)はDBパス、existing(bool)は既存ファイルだけを使う指定です。
+// 返り値: *Store は検査済みの台帳、error は準備失敗です。
+func openStore(path string, existing bool) (*Store, error) {
 	if path == "" || path == ":memory:" {
 		return nil, fmt.Errorf("永続DBのパスを指定してください")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
+	if !existing {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return nil, err
+		}
 	}
-	db, err := openJournalSQLite(path, false)
+	db, err := openJournalSQLite(path, existing)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +174,11 @@ func Open(path, logDir string) (*Store, error) {
 	}
 	// WALはDBファイルに永続する設定です。接続単位の設定は共通DSNが毎回適用します。
 	var journalMode string
-	if err = db.QueryRow("PRAGMA journal_mode=WAL").Scan(&journalMode); err != nil {
+	pragma := "PRAGMA journal_mode"
+	if !existing {
+		pragma = "PRAGMA journal_mode=WAL"
+	}
+	if err = db.QueryRow(pragma).Scan(&journalMode); err != nil {
 		return fail(err)
 	}
 	if journalMode != "wal" {
@@ -166,12 +188,15 @@ func Open(path, logDir string) (*Store, error) {
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fail(err)
 	}
-	if version != 0 && version != 1 {
+	if version != 1 && (existing || version != 0) {
 		return fail(fmt.Errorf("未対応のSQLite形式です: %d", version))
 	}
 	var integrity string
 	if err = db.QueryRow("PRAGMA quick_check").Scan(&integrity); err != nil || integrity != "ok" {
 		return fail(fmt.Errorf("SQLite整合性確認に失敗しました: %s: %v", integrity, err))
+	}
+	if existing {
+		return s, nil
 	}
 	tx, err := db.Begin()
 	if err != nil {
